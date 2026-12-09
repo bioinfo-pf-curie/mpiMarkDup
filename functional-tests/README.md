@@ -9,6 +9,10 @@ python3 functional-tests/test_discordant.py
 python3 functional-tests/test_picard.py
 mpicc -Isrc functional-tests/test_mpi_large_transfer.c -o /tmp/test_mpi_large_transfer
 mpirun -n 2 /tmp/test_mpi_large_transfer
+mpicc -std=gnu99 -DMPIMARKDUP_MPI_MAX_CHUNK=3 -ffunction-sections -fdata-sections \
+  -Isrc functional-tests/test_bruck.c src/write.c src/writeUtils.c \
+  -Wl,--gc-sections -lz -lm -o /tmp/test_bruck
+mpirun -n 5 /tmp/test_bruck
 ```
 
 `test_picard.py` also requires `samtools` and the Picard command-line wrapper.
@@ -25,9 +29,12 @@ The MPI transfer test forces a three-element chunk size to exercise multiple
 messages, equal-size exchanges, all-gather, and zero-length transfers without
 allocating large arrays. The pipeline can also be built with
 `-DMPIMARKDUP_MPI_MAX_CHUNK=3` to exercise chunking in functional tests.
+The Bruck test checks read strings, integer values, and offsets for uneven
+per-destination counts; run it with several rank counts, including non-powers
+of two.
 
 These small tests do not establish large-file safety. The marked-read
 compression paths reject per-rank input or compressed output above `INT_MAX`
-bytes. Some Bruck packed and derived MPI datatype operations also explicitly
-reject counts above `INT_MAX`; not every collective or allocation has been audited.
+bytes. Other MPI datatype operations and allocations may still have size
+limits; not every collective or allocation has been audited.
 A successful end-to-end run on a representative large dataset is still needed.

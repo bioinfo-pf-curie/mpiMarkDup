@@ -148,6 +148,77 @@ static void distribute_read_bytes(const char *packed, size_t packed_size,
     free(next);
 }
 
+/* One Bruck round: exchange the selected slots in rank-relative order.
+ * The per-slot receive buffers are distinct from the send buffers until the
+ * round is complete, so outgoing data cannot be overwritten prematurely. */
+static void bruck_exchange_round(MPI_Comm comm, int rank, int num_proc, int k,
+                                 void **slots, size_t *sizes, size_t element_size,
+                                 MPI_Datatype datatype, int terminate_strings) {
+    int count = badCount(k, num_proc);
+    int *indices = malloc((size_t)count * sizeof(*indices));
+    size_t *send_sizes = malloc((size_t)count * sizeof(*send_sizes));
+    size_t *recv_sizes = malloc((size_t)count * sizeof(*recv_sizes));
+    void **received = calloc((size_t)count, sizeof(*received));
+    if (count && (!indices || !send_sizes || !recv_sizes || !received))
+        MPI_Abort(comm, MPI_ERR_NO_MEM);
+    int n = 0;
+    size_t maximum = 0;
+    for (int i = 0; i < num_proc; i++) {
+        if ((i & k) != 0) {
+            indices[n] = (i + rank) % num_proc;
+            send_sizes[n] = sizes[indices[n]];
+            if (send_sizes[n] > maximum) maximum = send_sizes[n];
+            n++;
+        }
+    }
+    if (n != count) MPI_Abort(comm, MPI_ERR_COUNT);
+    int srank = (rank - k + num_proc) % num_proc;
+    int rrank = (rank + k) % num_proc;
+    int error = MPI_Sendrecv(send_sizes, count, MPI_SIZE_T, srank, 0,
+                             recv_sizes, count, MPI_SIZE_T, rrank, 0,
+                             comm, MPI_STATUS_IGNORE);
+    if (error != MPI_SUCCESS) MPI_Abort(comm, error);
+    for (int i = 0; i < count; i++) {
+        if (send_sizes[i] > SIZE_MAX / element_size ||
+            recv_sizes[i] > (SIZE_MAX - (size_t)terminate_strings) / element_size)
+            MPI_Abort(comm, MPI_ERR_COUNT);
+        size_t bytes = recv_sizes[i] * element_size + (size_t)terminate_strings;
+        received[i] = malloc(bytes ? bytes : 1);
+        if (!received[i]) MPI_Abort(comm, MPI_ERR_NO_MEM);
+        if (terminate_strings) ((char *)received[i])[recv_sizes[i]] = '\0';
+        if (recv_sizes[i] > maximum) maximum = recv_sizes[i];
+    }
+    size_t global_maximum = 0;
+    error = MPI_Allreduce(&maximum, &global_maximum, 1, MPI_SIZE_T, MPI_MAX, comm);
+    if (error != MPI_SUCCESS) MPI_Abort(comm, error);
+    char dummy = 0;
+    for (int i = 0; i < count; i++) {
+        for (size_t offset = 0; offset < global_maximum; ) {
+            size_t send_left = offset < send_sizes[i] ? send_sizes[i] - offset : 0;
+            size_t recv_left = offset < recv_sizes[i] ? recv_sizes[i] - offset : 0;
+            int send_count = send_left > MPIMARKDUP_MPI_MAX_CHUNK ? MPIMARKDUP_MPI_MAX_CHUNK : (int)send_left;
+            int recv_count = recv_left > MPIMARKDUP_MPI_MAX_CHUNK ? MPIMARKDUP_MPI_MAX_CHUNK : (int)recv_left;
+            const void *sendbuf = send_count ? (const char *)slots[indices[i]] + offset * element_size : &dummy;
+            void *recvbuf = recv_count ? (char *)received[i] + offset * element_size : &dummy;
+            error = MPI_Sendrecv(sendbuf, send_count, datatype, srank, 1,
+                                 recvbuf, recv_count, datatype, rrank, 1,
+                                 comm, MPI_STATUS_IGNORE);
+            if (error != MPI_SUCCESS) MPI_Abort(comm, error);
+            size_t remaining = global_maximum - offset;
+            offset += remaining > MPIMARKDUP_MPI_MAX_CHUNK ? MPIMARKDUP_MPI_MAX_CHUNK : remaining;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        free(slots[indices[i]]);
+        slots[indices[i]] = received[i];
+        sizes[indices[i]] = terminate_strings ? strlen(received[i]) + 1 : recv_sizes[i];
+    }
+    free(received);
+    free(recv_sizes);
+    free(send_sizes);
+    free(indices);
+}
+
 
 size_t init_offset_and_size_free_chr(size_t *offset, int *size, Read *data_chr, int local_readNum) {
     size_t dataSize = 0;
@@ -368,11 +439,8 @@ void bruck_unsigned_int(MPI_Comm comm, int rank, int num_proc, size_t local_read
     
     
     
-    int k, m, j, srank, rrank;
-    int packsize;
-    int *recv_index = NULL;
-    MPI_Datatype dt_send;
-    size_t m2, total, send_total, *recv_size_by_proc = NULL, *send_size_by_proc = NULL;
+    int k, m, j;
+    size_t m2;
     
     //test if we have something to do
     //if (local_readNum == 0) return;
@@ -412,75 +480,14 @@ void bruck_unsigned_int(MPI_Comm comm, int rank, int num_proc, size_t local_read
 
     free(read_by_proc);
 
-    for (k = 1; k < num_proc; k <<= 1) {
-        srank = (rank - k + num_proc) % num_proc;   //Rank to send to
-        rrank = (rank + k) % num_proc;              //Rank to recv from
-
-
-        int count = badCount(k, num_proc);
-        recv_index = malloc(sizeof(int) * count);
-
-        count = create_send_datatype_for_unsigned_int(rank, num_proc, number_of_reads_by_procs,
-                                              data_size, k, &dt_send, &recv_index);
-
-        MPI_Type_commit(&dt_send);
-
-        send_size_by_proc = malloc(count * sizeof(size_t));
-        recv_size_by_proc = malloc(count * sizeof(size_t));
-
-        send_total = get_send_size(rank, num_proc, number_of_reads_by_procs,
-                                   &send_size_by_proc, k);
-
-        mpi_checked_int_count(send_total, "MPI packed unsigned-int entries", comm);
-        if (send_total > (size_t)INT_MAX / sizeof(unsigned int)) MPI_Abort(comm, MPI_ERR_COUNT);
-        MPI_Pack_size(1, dt_send, comm, &packsize);
-        assert(packsize == (int)(4 * send_total));
-        
-        MPI_Sendrecv(send_size_by_proc, count, MPI_LONG_LONG_INT, srank, 0,
-                     recv_size_by_proc, count, MPI_LONG_LONG_INT,
-                     rrank, 0, comm, MPI_STATUS_IGNORE);
-
-        total = 0;
-
-        for (m = 0; m < count; m++) {
-            total += recv_size_by_proc[m];
-        }
-
-        unsigned int *interbuff_offset = malloc(total * sizeof(unsigned int));
-
-        MPI_Sendrecv(MPI_BOTTOM, 1, dt_send, srank, 0,
-                     interbuff_offset, mpi_checked_int_count(total, "MPI receive entries", comm),
-                     MPI_UNSIGNED, rrank, 0, comm, MPI_STATUS_IGNORE);
-
-        for ( m = 0; m < count; m++) {
-            // we free and allocate data_offsets
-            // according to the recieve size
-            if (data_size[recv_index[m]]) {
-
-                free(data_size[recv_index[m]]);
-                data_size[recv_index[m]] = NULL;
-                data_size[recv_index[m]] = malloc(sizeof(int) * (recv_size_by_proc[m]));
-            }
-        }
-
-        unsigned int *tmp_var = interbuff_offset;
-
-        for (m = 0; m < count; m++) {
-
-            memcpy(data_size[recv_index[m]], tmp_var, recv_size_by_proc[m] * sizeof(unsigned int));
-            tmp_var += recv_size_by_proc[m];
-            number_of_reads_by_procs[recv_index[m]] = recv_size_by_proc[m];
-
-        }
-
-        MPI_Type_free(&dt_send);
-
-        count = 0;
-        free(interbuff_offset);
-        free(recv_index);
-        free(recv_size_by_proc);
-        free(send_size_by_proc);
-    }
+    void **slots = malloc((size_t)num_proc * sizeof(*slots));
+    if (!slots) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    for (m = 0; m < num_proc; m++) slots[m] = data_size[m];
+    for (k = 1; k < num_proc; k <<= 1)
+        bruck_exchange_round(comm, rank, num_proc, k, slots, number_of_reads_by_procs,
+                             sizeof(unsigned int), MPI_UNSIGNED, 0);
+    for (m = 0; m < num_proc; m++) data_size[m] = slots[m];
+    free(slots);
 
     free(data_size2);
 }
@@ -488,116 +495,29 @@ void bruck_unsigned_int(MPI_Comm comm, int rank, int num_proc, size_t local_read
 
 
 void bruck_reads(MPI_Comm comm, int rank, int num_proc, size_t *buffs_by_procs, char **data2) {
-    
-    int k, m, srank, rrank;
-    MPI_Datatype dt_send, dt_recv;
-    size_t *recv_size_by_proc   = malloc(sizeof(size_t));
-    size_t *send_size_by_proc   = malloc(sizeof(size_t));
-    int *recv_index             = malloc(sizeof(int));
-    char *interbuff             = malloc(1);
-    size_t total, send_total;
-    int packsize;
-    int count;
-
-
-    for (k = 1; k < num_proc; k <<= 1) {
-        srank = (rank - k + num_proc) % num_proc;   //Rank to send to
-        rrank = (rank + k) % num_proc;  //Rank to recv from
-
-        count = badCount(k, num_proc);
-        recv_index = realloc(recv_index, sizeof(int) * count);
-
-        count = create_send_datatype_for_reads(rank, num_proc, buffs_by_procs, data2, k, &dt_send, &recv_index);
-        MPI_Type_commit(&dt_send);
-
-        send_size_by_proc = realloc(send_size_by_proc, count * sizeof(size_t));
-        recv_size_by_proc = realloc(recv_size_by_proc, count * sizeof(size_t));
-
-        send_total = get_send_size(rank, num_proc, buffs_by_procs, &send_size_by_proc, k);
-        mpi_checked_int_count(send_total, "MPI packed bytes", comm);
-        MPI_Pack_size(1, dt_send, comm, &packsize);
-
-        assert(packsize == (int)send_total);
-
-        MPI_Sendrecv(send_size_by_proc, count, MPI_LONG_LONG_INT, srank, 0,
-                     recv_size_by_proc, count, MPI_LONG_LONG_INT,
-                     rrank, 0, comm, MPI_STATUS_IGNORE);
-
-        total = 0;
-
-        for (m = 0; m < count; m++) {
-            total += recv_size_by_proc[m];
-        }
-
-        interbuff = realloc(interbuff, total + 1);
-        memset(interbuff, 0, (total + 1)*sizeof(char));
-
-        MPI_Sendrecv(MPI_BOTTOM, 1, dt_send, srank, 0,
-                     interbuff, mpi_checked_int_count(total, "MPI packed receive bytes", comm),
-                     MPI_PACKED, rrank, 0, comm, MPI_STATUS_IGNORE);
-
-        for ( m = 0; m < count; m++) {
-            // according to the recieve size
-            if (data2[recv_index[m]]) {
-                data2[recv_index[m]] = realloc(data2[recv_index[m]], recv_size_by_proc[m] + 1);
-                data2[recv_index[m]][recv_size_by_proc[m]] = 0;
-            }
-        }
-
-        MPI_Aint indices[count];
-        int blocklens[count];
-        MPI_Datatype oldtypes[count];
-
-        for (m = 0; m < count; m++) {
-
-            blocklens[m] = mpi_checked_int_count(recv_size_by_proc[m], "MPI receive block", comm);
-            MPI_Get_address(data2[recv_index[m]], &indices[m]);
-            oldtypes[m] = MPI_CHAR;
-        }
-
-        //Create structure of recieve type
-        MPI_Type_create_struct(count, blocklens, indices, oldtypes, &dt_recv);
-        MPI_Type_commit(&dt_recv);
-
-        int pos = 0;
-        MPI_Unpack(interbuff, mpi_checked_int_count(total, "MPI unpack buffer", comm),
-                   &pos, MPI_BOTTOM, 1, dt_recv, comm);
-
-        for (m = 0; m < count; m++) {
-            buffs_by_procs[recv_index[m]] = strlen(data2[recv_index[m]]) + 1;
-        }
-
-        MPI_Barrier(comm);
-        MPI_Type_free(&dt_recv);
-        MPI_Type_free(&dt_send);
-        count = 0;
-    }
-
-    free(interbuff);
-    free(recv_index);
-    free(recv_size_by_proc);
-    free(send_size_by_proc);
+    void **slots = malloc((size_t)num_proc * sizeof(*slots));
+    if (!slots) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    for (int i = 0; i < num_proc; i++) slots[i] = data2[i];
+    for (int k = 1; k < num_proc; k <<= 1)
+        bruck_exchange_round(comm, rank, num_proc, k, slots, buffs_by_procs,
+                             sizeof(char), MPI_CHAR, 1);
+    for (int i = 0; i < num_proc; i++) data2[i] = slots[i];
+    free(slots);
 }
 
-void bruck_offsets(MPI_Comm comm, int rank, int num_proc, int local_readNum, size_t *number_of_reads_by_procs, 
+void bruck_offsets(MPI_Comm comm, int rank, int num_proc, size_t local_readNum, size_t *number_of_reads_by_procs,
             size_t **data_offsets, int *new_rank, size_t *new_offset) {
     
     
-    int k, m, j2, srank, rrank;
-    MPI_Datatype dt_send;
-
-    size_t *recv_size_by_proc = NULL, *send_size_by_proc = NULL;
-    int *recv_index = NULL;
-    size_t total, send_total, j;
-    int packsize;
+    int k, m, j2;
    
     for (m = 0; m < num_proc; m++) {
         number_of_reads_by_procs[m] = 0;
 
     }
 
-    for (m = 0; m < local_readNum; m++) {
-        number_of_reads_by_procs[new_rank[m]]++;
+    for (size_t i = 0; i < local_readNum; i++) {
+        number_of_reads_by_procs[new_rank[i]]++;
     }
 
     size_t **data_offsets2 = malloc(sizeof(size_t *) * num_proc);
@@ -612,11 +532,11 @@ void bruck_offsets(MPI_Comm comm, int rank, int num_proc, int local_readNum, siz
     size_t *read_by_proc_offset = calloc(num_proc, sizeof(size_t));
 
     //we give values data_offsets
-    for (m = 0; m < local_readNum; m++) {
+    for (size_t i = 0; i < local_readNum; i++) {
 
         // Phase one of bruck shift of the (rank+i)%size and (rank-i+size)%size
-        data_offsets2[new_rank[m]][read_by_proc_offset[new_rank[m]]] = new_offset[m];
-        read_by_proc_offset[new_rank[m]]++;
+        data_offsets2[new_rank[i]][read_by_proc_offset[new_rank[i]]] = new_offset[i];
+        read_by_proc_offset[new_rank[i]]++;
     }
 
     for (j2 = 0; j2 < num_proc; j2++) {
@@ -626,91 +546,22 @@ void bruck_offsets(MPI_Comm comm, int rank, int num_proc, int local_readNum, siz
 
     free(read_by_proc_offset);
 
-    for (k = 1; k < num_proc; k <<= 1) {
-        srank = (rank - k + num_proc) % num_proc;   //Rank to send to
-        rrank = (rank + k) % num_proc;  //Rank to recv from
-        int count = badCount(k, num_proc);
-        recv_index = malloc(sizeof(int) * count);
-        count = create_send_datatype_for_offsets(rank, num_proc, number_of_reads_by_procs,
-                data_offsets, k, &dt_send, &recv_index);
-
-
-        MPI_Type_commit(&dt_send);
-
-        send_size_by_proc = malloc(count * sizeof(size_t));
-        recv_size_by_proc = malloc(count * sizeof(size_t));
-
-        send_total = get_send_size(rank, num_proc, number_of_reads_by_procs,
-                                   &send_size_by_proc, k);
-
-        mpi_checked_int_count(send_total, "MPI packed offset entries", comm);
-        if (send_total > (size_t)INT_MAX / sizeof(size_t)) MPI_Abort(comm, MPI_ERR_COUNT);
-        MPI_Pack_size(1, dt_send, comm, &packsize);
-        assert(packsize == (int)(8 * send_total));
-
-        MPI_Sendrecv(send_size_by_proc, count, MPI_LONG_LONG_INT, srank, 0,
-                     recv_size_by_proc, count, MPI_LONG_LONG_INT,
-                     rrank, 0, comm, MPI_STATUS_IGNORE);
-
-        total = 0;
-
-        for (m = 0; m < count; m++) {
-            total += recv_size_by_proc[m];
-        }
-
-        size_t *interbuff_offset = calloc(total, sizeof(size_t));
-        MPI_Sendrecv(MPI_BOTTOM, 1, dt_send, srank, 0,
-                     interbuff_offset, mpi_checked_int_count(total, "MPI receive offsets", comm),
-                     MPI_LONG_LONG_INT, rrank, 0, comm, &status);
-
-        for ( m = 0; m < count; m++) {
-            // we free and allocate data_offsets
-            // according to the recieve size
-            if (data_offsets[recv_index[m]]) {
-
-                free(data_offsets[recv_index[m]]);
-                data_offsets[recv_index[m]] = NULL;
-                data_offsets[recv_index[m]] = malloc(sizeof(size_t) * (recv_size_by_proc[m]));
-            }
-        }
-
-        size_t *tmp_var = interbuff_offset;
-
-        for (m = 0; m < count; m++) {
-
-            memcpy(data_offsets[recv_index[m]], tmp_var, recv_size_by_proc[m] * sizeof(size_t));
-            tmp_var += recv_size_by_proc[m];
-            number_of_reads_by_procs[recv_index[m]] = recv_size_by_proc[m];
-
-        }
-
-        for (m = 0; m < count; m++) {
-            for (j = 0; j < number_of_reads_by_procs[recv_index[m]]; j++) {
-                //assert(data_offsets[recv_index[m]][j] != 0);
-            }
-        }
-
-        MPI_Type_free(&dt_send);
-        count = 0;
-
-        // problem with the interbuff free !!!
-        free(interbuff_offset);
-        free(recv_index);
-        free(recv_size_by_proc);
-        free(send_size_by_proc);
-
-    }
+    void **slots = malloc((size_t)num_proc * sizeof(*slots));
+    if (!slots) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    for (m = 0; m < num_proc; m++) slots[m] = data_offsets[m];
+    for (k = 1; k < num_proc; k <<= 1)
+        bruck_exchange_round(comm, rank, num_proc, k, slots, number_of_reads_by_procs,
+                             sizeof(size_t), MPI_SIZE_T, 0);
+    for (m = 0; m < num_proc; m++) data_offsets[m] = slots[m];
+    free(slots);
 
     free(data_offsets2);
 }
 
 void bruck_size(MPI_Comm comm, int rank, int num_proc, size_t local_readNum, size_t *number_of_reads_by_procs, int **data_size, int *new_rank, int *new_size) {
     
-    int k, m, j, srank, rrank;
-    int packsize;
-    int *recv_index = NULL;
-    MPI_Datatype dt_send;
-    size_t m2, total, send_total, *recv_size_by_proc = NULL, *send_size_by_proc = NULL;
+    int k, m, j;
+    size_t m2;
     
     
     for (m = 0; m < num_proc; m++) {
@@ -747,75 +598,14 @@ void bruck_size(MPI_Comm comm, int rank, int num_proc, size_t local_readNum, siz
 
     free(read_by_proc);
 
-    for (k = 1; k < num_proc; k <<= 1) {
-        srank = (rank - k + num_proc) % num_proc;   //Rank to send to
-        rrank = (rank + k) % num_proc;              //Rank to recv from
-
-
-        int count = badCount(k, num_proc);
-        recv_index = malloc(sizeof(int) * count);
-
-        count = create_send_datatype_for_size(rank, num_proc, number_of_reads_by_procs,
-                                              data_size, k, &dt_send, &recv_index);
-
-        MPI_Type_commit(&dt_send);
-
-        send_size_by_proc = malloc(count * sizeof(size_t));
-        recv_size_by_proc = malloc(count * sizeof(size_t));
-
-        send_total = get_send_size(rank, num_proc, number_of_reads_by_procs,
-                                   &send_size_by_proc, k);
-
-        mpi_checked_int_count(send_total, "MPI packed int entries", comm);
-        if (send_total > (size_t)INT_MAX / sizeof(int)) MPI_Abort(comm, MPI_ERR_COUNT);
-        MPI_Pack_size(1, dt_send, comm, &packsize);
-        assert(packsize == (int)(4 * send_total));
-        
-        MPI_Sendrecv(send_size_by_proc, count, MPI_LONG_LONG_INT, srank, 0,
-                     recv_size_by_proc, count, MPI_LONG_LONG_INT,
-                     rrank, 0, comm, MPI_STATUS_IGNORE);
-
-        total = 0;
-
-        for (m = 0; m < count; m++) {
-            total += recv_size_by_proc[m];
-        }
-
-        int *interbuff_offset = malloc(total * sizeof(int));
-
-        MPI_Sendrecv(MPI_BOTTOM, 1, dt_send, srank, 0,
-                     interbuff_offset, mpi_checked_int_count(total, "MPI receive int entries", comm),
-                     MPI_INT, rrank, 0, comm, MPI_STATUS_IGNORE);
-
-        for ( m = 0; m < count; m++) {
-            // we free and allocate data_offsets
-            // according to the recieve size
-            if (data_size[recv_index[m]]) {
-
-                free(data_size[recv_index[m]]);
-                data_size[recv_index[m]] = NULL;
-                data_size[recv_index[m]] = malloc(sizeof(int) * (recv_size_by_proc[m]));
-            }
-        }
-
-        int *tmp_var = interbuff_offset;
-
-        for (m = 0; m < count; m++) {
-
-            memcpy(data_size[recv_index[m]], tmp_var, recv_size_by_proc[m] * sizeof(int));
-            tmp_var += recv_size_by_proc[m];
-            number_of_reads_by_procs[recv_index[m]] = recv_size_by_proc[m];
-
-        }
-
-        MPI_Type_free(&dt_send);
-
-        count = 0;
-        free(interbuff_offset);
-        free(recv_index);
-        free(recv_size_by_proc);
-        free(send_size_by_proc);
-    }
+    void **slots = malloc((size_t)num_proc * sizeof(*slots));
+    if (!slots) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    for (m = 0; m < num_proc; m++) slots[m] = data_size[m];
+    for (k = 1; k < num_proc; k <<= 1)
+        bruck_exchange_round(comm, rank, num_proc, k, slots, number_of_reads_by_procs,
+                             sizeof(int), MPI_INT, 0);
+    for (m = 0; m < num_proc; m++) data_size[m] = slots[m];
+    free(slots);
 
     free(data_size2);
 }
