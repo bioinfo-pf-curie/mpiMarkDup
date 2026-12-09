@@ -16,7 +16,7 @@ mpiSortHDR = mpiSortUtils.h mergeSort.h parallelBitonicSort.h \
 	parallelBitonicSort2.h parallelBitonicSort3.h qksort.h \
 	parser.h tokenizer.h preWrite.h write.h writeUtils.h \
 	bgzf.c bgzf.h khash.h sortAnyDim.h \
-	compat.h mpiLargeTransfer.h
+	compat.h mpiLargeTransfer.h memoryProfile.h
 
 AM_CFLAGS= -g -O2 -Wall -Wextra -std=gnu99 
 #AM_CFLAGS= -g -O2

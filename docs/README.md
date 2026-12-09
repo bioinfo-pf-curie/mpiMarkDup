@@ -95,6 +95,16 @@ To uncompress:
 ### Memory
 
 Like for the sorting the total memory used during the marking is around two times the size of the SAM file.
+Actual memory use depends on the data, rank distribution, and MPI-IO implementation;
+this is an estimate, not a limit. The MPI-IO collective buffer hint defaults
+to 16 MiB per aggregator. Set `MPIMARKDUP_MPI_CB_BUFFER_SIZE` to a positive
+byte count (up to `INT_MAX`) to tune it; an MPI implementation may ignore the
+hint, and larger values can increase memory use.
+
+On Linux, set `MPIMARKDUP_MEMORY_PROFILE=1` to emit per-rank stage memory
+snapshots to stderr. See [functional tests](../functional-tests/README.md)
+for the fields and limitations of these measurements.
+
 For example, to sort a 1.3TB SAM file (such as the [NA24631](ftp://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data/ChineseTrio/HG005_NA24631_son/HG005_NA24631_son_HiSeq_300x/NHGRI_Illumina300X_Chinesetrio_novoalign_bams/) from [GIAB](https://github.com/genome-in-a-bottle/about_GIAB) which is a 300X Whole Genome (2x150-base) paired reads that we aligned with [mpiBWA](https://github.com/bioinfo-pf-curie/mpiBWA)), 2.6 TB of memory are required and splitted over 512 MPI workers (i.e. cores) that corresponds to 5 Gb of memory per core.
 
 The NA24631 sample is available here:
@@ -187,5 +197,4 @@ If the number of cpu differs, then the reproducibility is not garanted. Indeed, 
 This problem does not impact the results in the downstream analysis.
 
 In conclusion when you test reproducibility always take the same number of cpu.
-
 

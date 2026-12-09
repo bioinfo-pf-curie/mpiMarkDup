@@ -110,6 +110,11 @@ int getTokenTab(char **offset, char **tokenTab) {
         int counter = (*offset - lineHead) / sizeof(char);
         (*offset)++;
         *tokenTab = strndup(lineHead, counter);
+        if (!*tokenTab) {
+            fprintf(stderr, "Unable to allocate SAM token\n");
+            MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+            abort();
+        }
         return counter;
 
     } else {
@@ -117,6 +122,11 @@ int getTokenTab(char **offset, char **tokenTab) {
         size_t remainsTextSize = lineEnd ? (lineEnd - *offset) / sizeof(char) : strlen(*offset);
         *offset += remainsTextSize;
         *tokenTab = remainsTextSize ? strndup(lineHead, remainsTextSize) : NULL;
+        if (remainsTextSize && !*tokenTab) {
+            fprintf(stderr, "Unable to allocate SAM token\n");
+            MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+            abort();
+        }
         return remainsTextSize;
     }
 }
@@ -163,4 +173,3 @@ inline char *strapp(char *dest, char *src ) {
 
     return --dest;
 }
-

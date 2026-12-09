@@ -45,6 +45,7 @@
 #include "createLBList.h"
 #include "log.h"
 #include "mpiLargeTransfer.h"
+#include "memoryProfile.h"
 
 /* MPI_Send/MPI_Recv here transfer contiguous arrays or headers; no caller
  * inspects the receive status count. Derived MPI_BOTTOM calls use Sendrecv. */
@@ -208,6 +209,7 @@ static void bruck_exchange_round(MPI_Comm comm, int rank, int num_proc, int k,
             offset += remaining > MPIMARKDUP_MPI_MAX_CHUNK ? MPIMARKDUP_MPI_MAX_CHUNK : remaining;
         }
     }
+    memory_profile("bruck.before_release_sent_buffers");
     for (int i = 0; i < count; i++) {
         free(slots[indices[i]]);
         slots[indices[i]] = received[i];
@@ -1380,6 +1382,7 @@ void writeSam(
     char *char_buff_uncompressed_with_duplicates = NULL;
     // sam_reads_offsets_source_sorted is freed in markduplicate
     
+    memory_profile("writer.before_mark");
     char_buff_uncompressed_with_duplicates = markDuplicate (char_buff_uncompressed, 
                                                             previous_local_readNum, 
                                                             header, 
@@ -1388,6 +1391,7 @@ void writeSam(
                                                             split_comm,
                                                             sam_reads_offsets_source_sorted, 
 							    list);
+    memory_profile("writer.after_mark");
     
 
     
@@ -1548,6 +1552,7 @@ void writeSam(
         	}
     	}
 
+        memory_profile("writer.compressed_and_marked_live");
     	kh_destroy(cache, fp->cache);
     	free(char_buff_uncompressed_with_duplicates);
     	size_t compSize = compressed_size;
@@ -1631,8 +1636,10 @@ void writeSam(
     	free(compressed_header);
 
     	MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
+        memory_profile("writer.before_mpi_write");
     	ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, newcomm);
         if (ierr != MPI_SUCCESS) MPI_Abort(newcomm, ierr);
+        memory_profile("writer.after_mpi_write");
         MPI_Barrier(newcomm);
 
     	//task FINE TUNING FINFO BACK TO READING OPERATIONS
@@ -2627,6 +2634,7 @@ size_t * writeSam_discordant(
         	}
     	}
 
+        memory_profile("writer.compressed_and_marked_live");
     	kh_destroy(cache, fp->cache);
     	free(char_buff_uncompressed_with_duplicates);
     	size_t compSize = compressed_size;
@@ -2709,8 +2717,10 @@ size_t * writeSam_discordant(
     	free(compressed_header);
 
     	MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
+        memory_profile("writer.before_mpi_write");
     	ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, newcomm);
         if (ierr != MPI_SUCCESS) MPI_Abort(newcomm, ierr);
+        memory_profile("writer.after_mpi_write");
         MPI_Barrier(newcomm);
 
     	//task FINE TUNING FINFO BACK TO READING OPERATIONS
@@ -4909,6 +4919,7 @@ void writeSam_any_dim(
         char *char_buff_uncompressed_with_duplicates = NULL;
        // buff_reads_offsets_source_sorted is freed in markDuplicate
 
+        memory_profile("writer.before_mark");
         char_buff_uncompressed_with_duplicates = markDuplicate (char_buff_uncompressed, 
                                                             local_readNum, 
                                                             header,
@@ -4917,6 +4928,7 @@ void writeSam_any_dim(
                                                             split_comm_2,
                                                             buff_reads_offsets_source_sorted, 
 							    list);
+        memory_profile("writer.after_mark");
         /** COMPRESSION PART * */
         MPI_Barrier(split_comm_2);
         time_count = MPI_Wtime();
@@ -5065,6 +5077,7 @@ void writeSam_any_dim(
             }
         }
 
+        memory_profile("writer.compressed_and_marked_live");
         kh_destroy(cache, fp->cache);
 
         free(char_buff_uncompressed_with_duplicates);
@@ -5145,8 +5158,10 @@ void writeSam_any_dim(
         free(compressed_header);
 
         MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
+        memory_profile("writer.before_mpi_write");
         ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, split_comm_2);
         if (ierr != MPI_SUCCESS) MPI_Abort(split_comm_2, ierr);
+        memory_profile("writer.after_mpi_write");
 
     //task FINE TUNING FINFO BACK TO READING OPERATIONS
         /*
@@ -7134,6 +7149,7 @@ size_t *writeSam_any_dim_discordant(
             }
         }
 
+        memory_profile("writer.compressed_and_marked_live");
         kh_destroy(cache, fp->cache);
 
         free(char_buff_uncompressed_with_duplicates);
@@ -7214,8 +7230,10 @@ size_t *writeSam_any_dim_discordant(
         free(compressed_header);
 
         MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
+        memory_profile("writer.before_mpi_write");
         ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, split_comm_2);
         if (ierr != MPI_SUCCESS) MPI_Abort(split_comm_2, ierr);
+        memory_profile("writer.after_mpi_write");
 
     //task FINE TUNING FINFO BACK TO READING OPERATIONS
         /*

@@ -31,6 +31,7 @@
  **/
 
 #define _GNU_SOURCE
+#include "memoryProfile.h"
 
 #include "markDuplicatesDiscordant.h"
 #include "markDuplicates.h"
@@ -284,6 +285,7 @@ size_t parseLibrariesDiscordant(char *bufferReads,
     //md_log_debug("Ensure reads mate rank which are susceptible in multiple processes ...\n");
     //ensureMateRank(*readArr, intervalByProc, readNum, comm);
 
+    memory_profile("discordant.parsed_before_input_free");
     free(bufferReads);
     assert(readCounter - readIndex == readNum);
     return readCounter;
@@ -861,6 +863,7 @@ char *markDuplicateDiscordant (char *bufferReads,
     		shareHpAndConstructHtbl(htbl, readArrWithExternal, totalReadWithFictitiousMate, comm);
     		free(readArrWithExternal);
     
+                memory_profile("discordant.hash_ready");
     		md_log_debug("Perfect hash table is constructed %f seconds\n", MPI_Wtime() - timeStamp);
 
 

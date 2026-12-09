@@ -37,6 +37,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <time.h>
@@ -61,6 +62,7 @@
 #include "parallelBitonicSort3.h"
 #include "log.h"
 #include "mpiLargeTransfer.h"
+#include "memoryProfile.h"
 
 
 /*
@@ -97,8 +99,8 @@
 
 #define NB_PROC  "20" //number of threads for writing
 #define CB_NODES "12" //number of servers for writing
-#define CB_BLOCK_SIZE  "268435456" /* 256 MBytes - should match FS block size */
-#define CB_BUFFER_SIZE  "536870912" /* multiple of the block size by the number of proc*/
+#define CB_BLOCK_SIZE  "4194304" /* 4 MiB */
+#define CB_BUFFER_SIZE "16777216" /* 16 MiB per MPI-IO aggregator */
 #define DATA_SIEVING_READ "enable"
 
 /*
@@ -397,7 +399,22 @@ int main (int argc, char *argv[]) {
     MPI_Info_set(finfo, "nb_proc", NB_PROC);
     MPI_Info_set(finfo, "cb_nodes", CB_NODES);
     MPI_Info_set(finfo, "cb_block_size", CB_BLOCK_SIZE);
-    MPI_Info_set(finfo, "cb_buffer_size", CB_BUFFER_SIZE);
+    const char *cb_buffer_size = getenv("MPIMARKDUP_MPI_CB_BUFFER_SIZE");
+    if (cb_buffer_size) {
+        char *end = NULL;
+        errno = 0;
+        unsigned long long bytes = strtoull(cb_buffer_size, &end, 10);
+        if (errno || !*cb_buffer_size || *cb_buffer_size == '-' || *end ||
+            bytes == 0 || bytes > INT_MAX) {
+            if (rank == 0)
+                fprintf(stderr, "MPIMARKDUP_MPI_CB_BUFFER_SIZE must be a positive byte count no greater than INT_MAX\n");
+            MPI_Abort(MPI_COMM_WORLD, MPI_ERR_INFO_VALUE);
+            exit(2);
+        }
+    } else {
+        cb_buffer_size = CB_BUFFER_SIZE;
+    }
+    MPI_Info_set(finfo, "cb_buffer_size", cb_buffer_size);
 
 
     //we open the input file
@@ -505,6 +522,7 @@ int main (int argc, char *argv[]) {
     assert(size_tmp == strlen(local_data));
 
     //fprintf(stderr, "%d (%.2lf)::::: *** FINISH PARSING FILE ***\n", rank, MPI_Wtime() - toc);
+    memory_profile("input.parsed");
     md_log_rank_debug(rank, "Finished to parsing file in %2lf \n", MPI_Wtime() - toc);
 
     if (local_data_tmp) {

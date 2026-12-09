@@ -31,6 +31,7 @@
  **/
 
 #define _GNU_SOURCE
+#include "memoryProfile.h"
 #include "markDuplicates.h"
 #include "createLBList.h"
 #include <malloc.h>
@@ -402,6 +403,11 @@ readInfo *readParsing (char *sam_buff,
     int i = 0;
     size_t score;
     readInfo *read = calloc(1, sizeof(readInfo));
+    if (!read) {
+        fprintf(stderr, "Unable to allocate SAM read metadata\n");
+        MPI_Abort(comm, MPI_ERR_NO_MEM);
+        abort();
+    }
    
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &num_proc);
@@ -1892,8 +1898,18 @@ int parseLibraries( CHTbl *htblref,
      *  If read is unmapped the read in readArr will be NULL.
      * */
 
+    if (readNum > SIZE_MAX / sizeof(readInfo *)) {
+        fprintf(stderr, "Too many SAM records to allocate parsing arrays\n");
+        MPI_Abort(comm, MPI_ERR_NO_MEM);
+        abort();
+    }
     *readArr = malloc(readNum * sizeof(readInfo *));
     *samTokenLines = malloc(readNum * sizeof(char *));
+    if (!*readArr || !*samTokenLines) {
+        fprintf(stderr, "Unable to allocate SAM parsing arrays\n");
+        MPI_Abort(comm, MPI_ERR_NO_MEM);
+        abort();
+    }
 
     //size_t splitLineSize = (readNum / SPLIT_FACTOR) + 1, splitNumber = 1;
     khash_t(read)* hash = kh_init(read);
@@ -1903,12 +1919,27 @@ int parseLibraries( CHTbl *htblref,
     size_t readEndscall = 0;
     size_t counter = 0;
     while (*q) {
+        if (counter >= readNum) {
+            fprintf(stderr, "More SAM records than expected\n");
+            MPI_Abort(comm, MPI_ERR_OTHER);
+            abort();
+        }
         //progression = 100 * ((float)readCounter / readNum);
         char *tok;
 
-        // parse read
-        getLine(&q, &tok);
+        /* Borrow each line from bufferReads. Temporarily terminate it for
+         * parsing, then restore the newline for the later in-place rewrite. */
+        tok = q;
+        char *end = strchr(q, '\n');
+        if (!end) {
+            fprintf(stderr, "SAM record is missing its terminating newline\n");
+            MPI_Abort(comm, MPI_ERR_OTHER);
+            abort();
+        }
+        q = end + 1;
+        *end = '\0';
         read = readParsing(tok, intervalByProc, readCounter, counter, reads_buffer_offset_source, comm, htblref, htblrg);
+        *end = '\n';
         counter++;
        
         /*	
@@ -1981,6 +2012,11 @@ int parseLibraries( CHTbl *htblref,
         }
 	*/
     }
+    if (counter != readNum) {
+        fprintf(stderr, "Fewer SAM records than expected\n");
+        MPI_Abort(comm, MPI_ERR_OTHER);
+        abort();
+    }
 
     kh_destroy(read, hash);
     //fprintf (stderr, "readEndscall = %zu \n", readEndscall);
@@ -1990,7 +2026,7 @@ int parseLibraries( CHTbl *htblref,
     //  md_log_debug("Ensure reads mate rank which are susceptible in multiple processes ...\n");
     //  ensureMateRank(*readArr, intervalByProc, readNum, comm);
 
-    free(bufferReads);
+    memory_profile("mark.parsed_input_retained");
     assert(readCounter - readIndex == readNum);
     return readCounter;
 }
@@ -2104,6 +2140,7 @@ char *writeBuff(char **samTokenLines, readInfo **readArr, size_t readNum) {
                 bufferSize += strlen(samTokenLines[j]) + 4;
             }
 
+            memory_profile("mark.before_output_grow");
             newBuff = realloc(newBuff, bufferSize * sizeof(char));
             newBuff[curSizeOfNewBuff] = '\0';
 
@@ -2126,7 +2163,85 @@ char *writeBuff(char **samTokenLines, readInfo **readArr, size_t readNum) {
         }
     }
 
+    memory_profile("mark.output_complete");
     return newBuff;
+}
+
+/* The mapped parser borrows its records from buffer. Rewrite backwards so
+ * expanding a flag never overwrites an unprocessed record. */
+static char *writeMappedBuff(char *buffer, char **lines, readInfo **reads,
+                             size_t count, MPI_Comm comm) {
+    size_t length = strlen(buffer), growth = 0;
+    size_t *offsets = malloc(count * sizeof(*offsets));
+    int shrink = 0;
+    if (!offsets) goto fail;
+    for (size_t i = 0; i < count; ++i) {
+        offsets[i] = (size_t)(lines[i] - buffer);
+        if (reads[i] && reads[i]->d) {
+            char *first = strchr(lines[i], '\t');
+            char *second = first ? strchr(first + 1, '\t') : NULL;
+            char flag[32];
+            if (!second) goto fail;
+            int n = snprintf(flag, sizeof(flag), "%u", reads[i]->valueFlag + 1024);
+            size_t old = (size_t)(second - first - 1);
+            if (n < 0 || (size_t)n >= sizeof(flag)) goto fail;
+            if ((size_t)n < old) shrink = 1;
+            else {
+                size_t delta = (size_t)n - old;
+                if (growth > SIZE_MAX - delta) goto fail;
+                growth += delta;
+            }
+        }
+    }
+    if (length == SIZE_MAX || growth > SIZE_MAX - length - 1) goto fail;
+    /* Unusual zero-padded flags can shrink. A separate destination avoids
+     * overwriting earlier source records in that case. */
+    char *dest = shrink ? malloc(length + growth + 1)
+                        : realloc(buffer, length + growth + 1);
+    if (!dest) goto fail;
+    if (shrink) {
+        size_t out = 0;
+        for (size_t i = 0; i < count; ++i) {
+            char *start = buffer + offsets[i];
+            size_t len = (i + 1 < count ? offsets[i + 1] : length) - offsets[i];
+            if (reads[i] && reads[i]->d) {
+                char *first = strchr(start, '\t'), *second = strchr(first + 1, '\t');
+                size_t prefix = (size_t)(first + 1 - start);
+                memcpy(dest + out, start, prefix); out += prefix;
+                out += (size_t)sprintf(dest + out, "%u", reads[i]->valueFlag + 1024);
+                size_t tail = len - (size_t)(second - start);
+                memcpy(dest + out, second, tail); out += tail;
+            } else { memcpy(dest + out, start, len); out += len; }
+        }
+        dest[out] = '\0';
+        free(buffer);
+    } else {
+        size_t out = length + growth;
+        dest[out] = '\0';
+        for (size_t i = count; i-- > 0;) {
+            size_t start = offsets[i], end = i + 1 < count ? offsets[i + 1] : length;
+            if (reads[i] && reads[i]->d) {
+                char *first = strchr(dest + start, '\t'), *second = strchr(first + 1, '\t');
+                size_t prefix = (size_t)(first + 1 - (dest + start));
+                size_t tail = end - (size_t)(second - dest);
+                char flag[32];
+                size_t n = (size_t)snprintf(flag, sizeof(flag), "%u", reads[i]->valueFlag + 1024);
+                out -= tail; memmove(dest + out, second, tail);
+                out -= n; memcpy(dest + out, flag, n);
+                out -= prefix; memmove(dest + out, dest + start, prefix);
+            } else {
+                size_t len = end - start;
+                out -= len; memmove(dest + out, dest + start, len);
+            }
+        }
+    }
+    free(offsets);
+    memory_profile("mark.output_complete");
+    return dest;
+fail:
+    fprintf(stderr, "Unable to allocate or rewrite mapped SAM records\n");
+    MPI_Abort(comm, MPI_ERR_NO_MEM);
+    abort();
 }
 
 /**
@@ -2515,6 +2630,7 @@ char *markDuplicate (char *bufferReads,
     	shareHpAndConstructHtbl(htbl, readArrWithExternal, totalReadWithFictitiousMate, comm);
     	free(readArrWithExternal);
     	MPI_Barrier(comm);
+        memory_profile("mark.hash_ready");
     	md_log_debug("Perfect hash table is constructed %f seconds\n", MPI_Wtime() - timeStamp);
 
 
@@ -2617,7 +2733,7 @@ char *markDuplicate (char *bufferReads,
 
     	md_log_debug("Start to write marked buffer...\n");
     	timeStamp = MPI_Wtime();
-    	newBuff = writeBuff(samTokenLines, readArr, readNum);
+        newBuff = writeMappedBuff(bufferReads, samTokenLines, readArr, readNum, comm);
      	MPI_Barrier(comm);
     	md_log_debug("Finished to mark buffer in %f seconds\n", MPI_Wtime() - timeStamp);
     	md_log_debug("Free data structures ...\n");

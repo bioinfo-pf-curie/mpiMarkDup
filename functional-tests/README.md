@@ -7,6 +7,8 @@ Python tests create their inputs and outputs in a temporary directory:
 python3 functional-tests/test_sort_stability.py
 python3 functional-tests/test_discordant.py
 python3 functional-tests/test_picard.py
+python3 functional-tests/test_memory_profile.py
+python3 functional-tests/test_mpi_io_config.py
 mpicc -Isrc functional-tests/test_mpi_large_transfer.c -o /tmp/test_mpi_large_transfer
 mpirun -n 2 /tmp/test_mpi_large_transfer
 mpicc -std=gnu99 -DMPIMARKDUP_MPI_MAX_CHUNK=3 -ffunction-sections -fdata-sections \
@@ -18,6 +20,17 @@ mpirun -n 5 /tmp/test_bruck
 `test_picard.py` also requires `samtools` and the Picard command-line wrapper.
 Set `MPIMARKDUP`, `MPIRUN`, `SAMTOOLS`, or `PICARD` to executable paths if
 they are not in `PATH`. Set `TMPDIR` to choose where temporary files go.
+
+On Linux, set `MPIMARKDUP_MEMORY_PROFILE=1` to emit per-rank `MEMPROFILE`
+lines on stderr. They include the stage, current RSS, peak RSS and data
+segment size from `/proc/self/status`, in KiB. Measurements are snapshots,
+not synchronized across ranks; the peak includes earlier stages. Profiling is
+disabled by default.
+
+The MPI-IO `cb_buffer_size` hint defaults to 16 MiB per aggregator. Set
+`MPIMARKDUP_MPI_CB_BUFFER_SIZE` to a positive byte count (at most `INT_MAX`)
+to tune it. MPI implementations and filesystems may ignore this hint; larger
+values can increase memory use. The default collective block-size hint is 4 MiB.
 
 The Picard test compares multisets of the 11 mandatory SAM fields, including
 duplicate flags, but not optional tags, headers, or record order. It disables
