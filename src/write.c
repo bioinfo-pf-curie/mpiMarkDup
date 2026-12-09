@@ -115,6 +115,39 @@ static void append_compressed_data(uint8_t **buffer, size_t *capacity,
     *used += length;
 }
 
+/* MPI_Unpack previously used an absolute-address datatype containing only
+ * MPI_CHAR blocks. Copying these blocks directly preserves their order without
+ * MPI's int-sized packed-buffer and datatype-entry limits. */
+static void distribute_read_bytes(const char *packed, size_t packed_size,
+                                  size_t read_count, const int *destinations,
+                                  const int *lengths, char **buffers,
+                                  int rank, int num_proc, MPI_Comm comm) {
+    char **next = malloc((size_t)num_proc * sizeof(*next));
+    if (!next) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    for (int i = 0; i < num_proc; i++)
+        next[(rank + i) % num_proc] = buffers[(rank - i + num_proc) % num_proc];
+    size_t position = 0;
+    for (size_t i = 0; i < read_count; i++) {
+        int destination = destinations[i];
+        if (destination < 0 || destination >= num_proc || lengths[i] < 0 ||
+            (size_t)lengths[i] > packed_size - position) {
+            fprintf(stderr, "Invalid packed read data or destination\n");
+            MPI_Abort(comm, MPI_ERR_COUNT);
+            abort();
+        }
+        size_t length = (size_t)lengths[i];
+        memcpy(next[destination], packed + position, length);
+        next[destination] += length;
+        position += length;
+    }
+    if (position != packed_size) {
+        fprintf(stderr, "Packed read data length mismatch\n");
+        MPI_Abort(comm, MPI_ERR_COUNT);
+        abort();
+    }
+    free(next);
+}
+
 
 size_t init_offset_and_size_free_chr(size_t *offset, int *size, Read *data_chr, int local_readNum) {
     size_t dataSize = 0;
@@ -1269,7 +1302,6 @@ void writeSam(
      *
      */
 
-    size_t i;
     size_t new_data_sz = 0;
     char *data_pack;
     
@@ -1303,13 +1335,10 @@ void writeSam(
     }
 
     
-    int res;
-
     /*
      * We unpack in a loop the same way
      */
 
-    MPI_Datatype dt_data;
     time_count = MPI_Wtime();
     //The data in which what we read will be kept
     // we compute the size of
@@ -1341,37 +1370,11 @@ void writeSam(
         data2[m2][buffs_by_procs[m2]] = 0;
     }
 
-    //Variable for datatype struct
-    MPI_Aint *indices       = malloc(previous_local_readNum * sizeof(MPI_Aint));
-    int *blocklens          = malloc(previous_local_readNum * sizeof(int));
-    MPI_Datatype *oldtypes  = malloc(previous_local_readNum * sizeof(MPI_Datatype));
-
-    MPI_Aint adress_to_write_in_data_by_element[num_proc];
-
-    for (m2 = 0; m2 < num_proc; m2++) {
-        MPI_Get_address(data2[(rank - m2 + num_proc) % num_proc], &adress_to_write_in_data_by_element[(rank + m2) % num_proc]);
-    }
-
-    for (i = 0; i < previous_local_readNum; i++) {
-        indices[i] = adress_to_write_in_data_by_element[new_local_reads_dest_rank_sorted_bruck2[i]];
-        assert (indices[i] != (MPI_Aint)NULL);
-        adress_to_write_in_data_by_element[new_local_reads_dest_rank_sorted_bruck2[i]] += new_local_reads_sizes_sorted_bruck2[i];
-        blocklens[i] = new_local_reads_sizes_sorted_bruck2[i];
-        oldtypes[i] = MPI_CHAR;
-    }
-
-    //Create struct
-    MPI_Type_create_struct(mpi_checked_int_count(previous_local_readNum, "MPI datatype entries", split_comm), blocklens, indices, oldtypes, &dt_data);
-    MPI_Type_commit(&dt_data);
-    pos = 0;
-    res = MPI_Unpack(data_pack, mpi_checked_int_count(new_data_sz, "MPI unpack buffer", split_comm), &pos, MPI_BOTTOM, 1, dt_data, split_comm);
-    assert(res == MPI_SUCCESS);
-    MPI_Type_free(&dt_data);
+    distribute_read_bytes(data_pack, new_data_sz, previous_local_readNum,
+                          new_local_reads_dest_rank_sorted_bruck2,
+                          new_local_reads_sizes_sorted_bruck2, data2, rank, num_proc, split_comm);
 
     free(data_pack);
-    free(blocklens);
-    free(indices);
-    free(oldtypes);
     //if (rank == master_job_phase_2) {
     //    fprintf(stderr, "Rank %d :::::[WRITE][DATA PACK] Time =  %f seconds\n", rank, MPI_Wtime() - time_count);
     //}
@@ -2379,7 +2382,6 @@ size_t * writeSam_discordant(
      *
      */
 
-    size_t i;
     size_t new_data_sz = 0;
     char *data_pack;
     
@@ -2413,13 +2415,10 @@ size_t * writeSam_discordant(
     }
 
     
-    int res;
-
     /*
      * We unpack in a loop the same way
      */
 
-    MPI_Datatype dt_data;
     time_count = MPI_Wtime();
     //The data in which what we read will be kept
     // we compute the size of
@@ -2451,37 +2450,11 @@ size_t * writeSam_discordant(
         data2[m2][buffs_by_procs[m2]] = 0;
     }
 
-    //Variable for datatype struct
-    MPI_Aint *indices       = malloc(previous_local_readNum * sizeof(MPI_Aint));
-    int *blocklens          = malloc(previous_local_readNum * sizeof(int));
-    MPI_Datatype *oldtypes  = malloc(previous_local_readNum * sizeof(MPI_Datatype));
-
-    MPI_Aint adress_to_write_in_data_by_element[num_proc];
-
-    for (m2 = 0; m2 < num_proc; m2++) {
-        MPI_Get_address(data2[(rank - m2 + num_proc) % num_proc], &adress_to_write_in_data_by_element[(rank + m2) % num_proc]);
-    }
-
-    for (i = 0; i < previous_local_readNum; i++) {
-        indices[i] = adress_to_write_in_data_by_element[new_local_reads_dest_rank_sorted_bruck2[i]];
-        assert (indices[i] != (MPI_Aint)NULL);
-        adress_to_write_in_data_by_element[new_local_reads_dest_rank_sorted_bruck2[i]] += new_local_reads_sizes_sorted_bruck2[i];
-        blocklens[i] = new_local_reads_sizes_sorted_bruck2[i];
-        oldtypes[i] = MPI_CHAR;
-    }
-
-    //Create struct
-    MPI_Type_create_struct(mpi_checked_int_count(previous_local_readNum, "MPI datatype entries", split_comm), blocklens, indices, oldtypes, &dt_data);
-    MPI_Type_commit(&dt_data);
-    pos = 0;
-    res = MPI_Unpack(data_pack, mpi_checked_int_count(new_data_sz, "MPI unpack buffer", split_comm), &pos, MPI_BOTTOM, 1, dt_data, split_comm);
-    assert(res == MPI_SUCCESS);
-    MPI_Type_free(&dt_data);
+    distribute_read_bytes(data_pack, new_data_sz, previous_local_readNum,
+                          new_local_reads_dest_rank_sorted_bruck2,
+                          new_local_reads_sizes_sorted_bruck2, data2, rank, num_proc, split_comm);
 
     free(data_pack);
-    free(blocklens);
-    free(indices);
-    free(oldtypes);
 
     malloc_trim(0);
 
@@ -4766,7 +4739,6 @@ void writeSam_any_dim(
     time_count = MPI_Wtime();
 
     int m;
-    size_t i;
     size_t new_data_sz = 0;
 
 
@@ -4802,13 +4774,9 @@ void writeSam_any_dim(
         }
     }
 
-    int res;
-
     /*
      * We unpack in a loop the same way
      */
-
-    MPI_Datatype dt_data;
 
 //The data in which what we read will be kept
     data2 = (char **)malloc( num_proc * sizeof(char *));
@@ -4836,42 +4804,11 @@ void writeSam_any_dim(
         data2[k2][buffs_by_procs[k2]] = 0;
     }
 
-//Variable for datatype struct
-    MPI_Aint *indices = (MPI_Aint *)malloc(local_readNum * sizeof(MPI_Aint));
-    int *blocklens = (int *)malloc(local_readNum * sizeof(int));
-
-    MPI_Datatype *oldtypes = (MPI_Datatype *)malloc(local_readNum * sizeof(MPI_Datatype));
-    MPI_Aint adress_to_write_in_data_by_element[num_proc];
-
-    for (k2 = 0; k2 < num_proc; k2++) {
-        MPI_Get_address(data2[(rank - k2 + num_proc) % num_proc], &adress_to_write_in_data_by_element[(rank + k2) % num_proc]);
-    }
-
-    for (i = 0; i < local_readNum; i++) {
-        indices[i] = adress_to_write_in_data_by_element[new_rank_phase2[i]];
-        adress_to_write_in_data_by_element[new_rank_phase2[i]] += new_read_size_phase2[i];
-        blocklens[i] = new_read_size_phase2[i];
-        oldtypes[i] = MPI_CHAR;
-    }
-
-    for (i = 0; i < local_readNum; i++) {
-        assert (indices[i] != (MPI_Aint)NULL);
-    }
-
-//Create struct
-    MPI_Type_create_struct(mpi_checked_int_count(local_readNum, "MPI datatype entries", split_comm), blocklens, indices, oldtypes, &dt_data);
-    MPI_Type_commit(&dt_data);
-    pos = 0;
-    res = MPI_Unpack(data_pack, mpi_checked_int_count(new_data_sz, "MPI unpack buffer", split_comm), &pos, MPI_BOTTOM, 1, dt_data, split_comm);
-    assert(res == MPI_SUCCESS);
-
-    MPI_Type_free(&dt_data);
+    distribute_read_bytes(data_pack, new_data_sz, local_readNum, new_rank_phase2,
+                          new_read_size_phase2, data2, rank, num_proc, split_comm);
     MPI_Barrier(split_comm);
 
     free(data_pack);
-    free(blocklens);
-    free(indices);
-    free(oldtypes);
     
 
     //if (rank == master_job_phase_2) {
@@ -6881,7 +6818,6 @@ size_t *writeSam_any_dim_discordant(
     time_count = MPI_Wtime();
 
     int m;
-    size_t i;
     size_t new_data_sz = 0;
 
 
@@ -6917,13 +6853,9 @@ size_t *writeSam_any_dim_discordant(
         }
     }
 
-    int res;
-
     /*
      * We unpack in a loop the same way
      */
-
-    MPI_Datatype dt_data;
 
 //The data in which what we read will be kept
     data2 = (char **)malloc( num_proc * sizeof(char *));
@@ -6951,42 +6883,11 @@ size_t *writeSam_any_dim_discordant(
         data2[k2][buffs_by_procs[k2]] = 0;
     }
 
-//Variable for datatype struct
-    MPI_Aint *indices = (MPI_Aint *)malloc(local_readNum * sizeof(MPI_Aint));
-    int *blocklens = (int *)malloc(local_readNum * sizeof(int));
-
-    MPI_Datatype *oldtypes = (MPI_Datatype *)malloc(local_readNum * sizeof(MPI_Datatype));
-    MPI_Aint adress_to_write_in_data_by_element[num_proc];
-
-    for (k2 = 0; k2 < num_proc; k2++) {
-        MPI_Get_address(data2[(rank - k2 + num_proc) % num_proc], &adress_to_write_in_data_by_element[(rank + k2) % num_proc]);
-    }
-
-    for (i = 0; i < local_readNum; i++) {
-        indices[i] = adress_to_write_in_data_by_element[new_rank_phase2[i]];
-        adress_to_write_in_data_by_element[new_rank_phase2[i]] += new_read_size_phase2[i];
-        blocklens[i] = new_read_size_phase2[i];
-        oldtypes[i] = MPI_CHAR;
-    }
-
-    for (i = 0; i < local_readNum; i++) {
-        assert (indices[i] != (MPI_Aint)NULL);
-    }
-
-//Create struct
-    MPI_Type_create_struct(mpi_checked_int_count(local_readNum, "MPI datatype entries", split_comm), blocklens, indices, oldtypes, &dt_data);
-    MPI_Type_commit(&dt_data);
-    pos = 0;
-    res = MPI_Unpack(data_pack, mpi_checked_int_count(new_data_sz, "MPI unpack buffer", split_comm), &pos, MPI_BOTTOM, 1, dt_data, split_comm);
-    assert(res == MPI_SUCCESS);
-
-    MPI_Type_free(&dt_data);
+    distribute_read_bytes(data_pack, new_data_sz, local_readNum, new_rank_phase2,
+                          new_read_size_phase2, data2, rank, num_proc, split_comm);
     MPI_Barrier(split_comm);
 
     free(data_pack);
-    free(blocklens);
-    free(indices);
-    free(oldtypes);
     
 
     //if (rank == master_job_phase_2) {

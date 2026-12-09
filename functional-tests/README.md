@@ -28,6 +28,6 @@ allocating large arrays. The pipeline can also be built with
 
 These small tests do not establish large-file safety. The marked-read
 compression paths reject per-rank input or compressed output above `INT_MAX`
-bytes. Some packed and derived MPI datatype operations also explicitly reject
-counts above `INT_MAX`; not every collective or allocation has been audited.
+bytes. Some Bruck packed and derived MPI datatype operations also explicitly
+reject counts above `INT_MAX`; not every collective or allocation has been audited.
 A successful end-to-end run on a representative large dataset is still needed.
