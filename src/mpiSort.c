@@ -60,6 +60,7 @@
 #include "parallelBitonicSort2.h"
 #include "parallelBitonicSort3.h"
 #include "log.h"
+#include "mpiLargeTransfer.h"
 
 
 /*
@@ -1958,7 +1959,9 @@ int main (int argc, char *argv[]) {
 
 
 
-                    size_t tmp2 = max_disc_duplicates * split_size;
+                    if (max_disc_duplicates > SIZE_MAX / (size_t)split_size / sizeof(size_t))
+                        MPI_Abort(split_comm, MPI_ERR_COUNT);
+                    size_t tmp2 = max_disc_duplicates * (size_t)split_size;
 
                     md_log_debug("rank %d total disc offset= %zu \n", rank, *total_disc_duplicates);
                     
@@ -1967,13 +1970,9 @@ int main (int argc, char *argv[]) {
                     //double timeStamp = MPI_Wtime();
                     MPI_Barrier(split_comm);
                         
-                    MPI_Allgather( tmp_vec, 
-                                max_disc_duplicates, 
-                                MPI_LONG_LONG_INT,
-                                tmp_vec2, 
-                                max_disc_duplicates,
-                                MPI_LONG_LONG_INT,
-                                split_comm);
+                    int gather_error = mpi_allgather_size_t_large(tmp_vec, max_disc_duplicates,
+                                                                   tmp_vec2, split_comm);
+                    if (gather_error != MPI_SUCCESS) MPI_Abort(split_comm, gather_error);
                                             
                     MPI_Barrier(split_comm);
         
@@ -2117,7 +2116,9 @@ int main (int argc, char *argv[]) {
 
 
 
-                    size_t tmp2 = max_disc_duplicates * split_size;
+                    if (max_disc_duplicates > SIZE_MAX / (size_t)split_size / sizeof(size_t))
+                        MPI_Abort(split_comm, MPI_ERR_COUNT);
+                    size_t tmp2 = max_disc_duplicates * (size_t)split_size;
 
                     md_log_debug("rank %d total disc offset= %zu \n", rank, *total_disc_duplicates);
                     
@@ -2126,13 +2127,9 @@ int main (int argc, char *argv[]) {
                     //double timeStamp = MPI_Wtime();
                     MPI_Barrier(split_comm);
                         
-                    MPI_Allgather( tmp_vec, 
-                                max_disc_duplicates, 
-                                MPI_LONG_LONG_INT,
-                                tmp_vec2, 
-                                max_disc_duplicates,
-                                MPI_LONG_LONG_INT,
-                                split_comm);
+                    int gather_error = mpi_allgather_size_t_large(tmp_vec, max_disc_duplicates,
+                                                                   tmp_vec2, split_comm);
+                    if (gather_error != MPI_SUCCESS) MPI_Abort(split_comm, gather_error);
                                             
                     MPI_Barrier(split_comm);
         

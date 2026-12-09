@@ -398,6 +398,8 @@ void bruck_unsigned_int(MPI_Comm comm, int rank, int num_proc, size_t local_read
         send_total = get_send_size(rank, num_proc, number_of_reads_by_procs,
                                    &send_size_by_proc, k);
 
+        mpi_checked_int_count(send_total, "MPI packed unsigned-int entries", comm);
+        if (send_total > (size_t)INT_MAX / sizeof(unsigned int)) MPI_Abort(comm, MPI_ERR_COUNT);
         MPI_Pack_size(1, dt_send, comm, &packsize);
         assert(packsize == (int)(4 * send_total));
         
@@ -414,7 +416,8 @@ void bruck_unsigned_int(MPI_Comm comm, int rank, int num_proc, size_t local_read
         unsigned int *interbuff_offset = malloc(total * sizeof(unsigned int));
 
         MPI_Sendrecv(MPI_BOTTOM, 1, dt_send, srank, 0,
-                     interbuff_offset, total, MPI_UNSIGNED, rrank, 0, comm, MPI_STATUS_IGNORE);
+                     interbuff_offset, mpi_checked_int_count(total, "MPI receive entries", comm),
+                     MPI_UNSIGNED, rrank, 0, comm, MPI_STATUS_IGNORE);
 
         for ( m = 0; m < count; m++) {
             // we free and allocate data_offsets
@@ -478,6 +481,7 @@ void bruck_reads(MPI_Comm comm, int rank, int num_proc, size_t *buffs_by_procs, 
         recv_size_by_proc = realloc(recv_size_by_proc, count * sizeof(size_t));
 
         send_total = get_send_size(rank, num_proc, buffs_by_procs, &send_size_by_proc, k);
+        mpi_checked_int_count(send_total, "MPI packed bytes", comm);
         MPI_Pack_size(1, dt_send, comm, &packsize);
 
         assert(packsize == (int)send_total);
@@ -496,7 +500,8 @@ void bruck_reads(MPI_Comm comm, int rank, int num_proc, size_t *buffs_by_procs, 
         memset(interbuff, 0, (total + 1)*sizeof(char));
 
         MPI_Sendrecv(MPI_BOTTOM, 1, dt_send, srank, 0,
-                     interbuff, total, MPI_PACKED, rrank, 0, comm, MPI_STATUS_IGNORE);
+                     interbuff, mpi_checked_int_count(total, "MPI packed receive bytes", comm),
+                     MPI_PACKED, rrank, 0, comm, MPI_STATUS_IGNORE);
 
         for ( m = 0; m < count; m++) {
             // according to the recieve size
@@ -512,7 +517,7 @@ void bruck_reads(MPI_Comm comm, int rank, int num_proc, size_t *buffs_by_procs, 
 
         for (m = 0; m < count; m++) {
 
-            blocklens[m] = (int)recv_size_by_proc[m];
+            blocklens[m] = mpi_checked_int_count(recv_size_by_proc[m], "MPI receive block", comm);
             MPI_Get_address(data2[recv_index[m]], &indices[m]);
             oldtypes[m] = MPI_CHAR;
         }
@@ -522,7 +527,8 @@ void bruck_reads(MPI_Comm comm, int rank, int num_proc, size_t *buffs_by_procs, 
         MPI_Type_commit(&dt_recv);
 
         int pos = 0;
-        MPI_Unpack(interbuff, total, &pos, MPI_BOTTOM, 1, dt_recv, comm);
+        MPI_Unpack(interbuff, mpi_checked_int_count(total, "MPI unpack buffer", comm),
+                   &pos, MPI_BOTTOM, 1, dt_recv, comm);
 
         for (m = 0; m < count; m++) {
             buffs_by_procs[recv_index[m]] = strlen(data2[recv_index[m]]) + 1;
@@ -604,6 +610,8 @@ void bruck_offsets(MPI_Comm comm, int rank, int num_proc, int local_readNum, siz
         send_total = get_send_size(rank, num_proc, number_of_reads_by_procs,
                                    &send_size_by_proc, k);
 
+        mpi_checked_int_count(send_total, "MPI packed offset entries", comm);
+        if (send_total > (size_t)INT_MAX / sizeof(size_t)) MPI_Abort(comm, MPI_ERR_COUNT);
         MPI_Pack_size(1, dt_send, comm, &packsize);
         assert(packsize == (int)(8 * send_total));
 
@@ -619,7 +627,8 @@ void bruck_offsets(MPI_Comm comm, int rank, int num_proc, int local_readNum, siz
 
         size_t *interbuff_offset = calloc(total, sizeof(size_t));
         MPI_Sendrecv(MPI_BOTTOM, 1, dt_send, srank, 0,
-                     interbuff_offset, total, MPI_LONG_LONG_INT, rrank, 0, comm, &status);
+                     interbuff_offset, mpi_checked_int_count(total, "MPI receive offsets", comm),
+                     MPI_LONG_LONG_INT, rrank, 0, comm, &status);
 
         for ( m = 0; m < count; m++) {
             // we free and allocate data_offsets
@@ -724,6 +733,8 @@ void bruck_size(MPI_Comm comm, int rank, int num_proc, size_t local_readNum, siz
         send_total = get_send_size(rank, num_proc, number_of_reads_by_procs,
                                    &send_size_by_proc, k);
 
+        mpi_checked_int_count(send_total, "MPI packed int entries", comm);
+        if (send_total > (size_t)INT_MAX / sizeof(int)) MPI_Abort(comm, MPI_ERR_COUNT);
         MPI_Pack_size(1, dt_send, comm, &packsize);
         assert(packsize == (int)(4 * send_total));
         
@@ -740,7 +751,8 @@ void bruck_size(MPI_Comm comm, int rank, int num_proc, size_t local_readNum, siz
         int *interbuff_offset = malloc(total * sizeof(int));
 
         MPI_Sendrecv(MPI_BOTTOM, 1, dt_send, srank, 0,
-                     interbuff_offset, total, MPI_INT, rrank, 0, comm, MPI_STATUS_IGNORE);
+                     interbuff_offset, mpi_checked_int_count(total, "MPI receive int entries", comm),
+                     MPI_INT, rrank, 0, comm, MPI_STATUS_IGNORE);
 
         for ( m = 0; m < count; m++) {
             // we free and allocate data_offsets
@@ -836,8 +848,6 @@ void writeSam(
     int master_job_phase_2 = master_rank;
 
  
-    MPI_Status status;
-
     /*
      * phase 1 variables
      */
@@ -1351,10 +1361,10 @@ void writeSam(
     }
 
     //Create struct
-    MPI_Type_create_struct(previous_local_readNum, blocklens, indices, oldtypes, &dt_data);
+    MPI_Type_create_struct(mpi_checked_int_count(previous_local_readNum, "MPI datatype entries", split_comm), blocklens, indices, oldtypes, &dt_data);
     MPI_Type_commit(&dt_data);
     pos = 0;
-    res = MPI_Unpack(data_pack, new_data_sz, &pos, MPI_BOTTOM, 1, dt_data, split_comm);
+    res = MPI_Unpack(data_pack, mpi_checked_int_count(new_data_sz, "MPI unpack buffer", split_comm), &pos, MPI_BOTTOM, 1, dt_data, split_comm);
     assert(res == MPI_SUCCESS);
     MPI_Type_free(&dt_data);
 
@@ -1828,7 +1838,8 @@ void writeSam(
     	free(compressed_header);
 
     	MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
-    	MPI_File_write_all(out, compressed_buff, (size_t)compSize, MPI_BYTE, &status);
+    	ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, newcomm);
+        if (ierr != MPI_SUCCESS) MPI_Abort(newcomm, ierr);
         MPI_Barrier(newcomm);
 
     	//task FINE TUNING FINFO BACK TO READING OPERATIONS
@@ -1958,8 +1969,6 @@ size_t * writeSam_discordant(
     int master_job_phase_2 = master_rank;
 
  
-    MPI_Status status;
-
     /*
      * phase 1 variables
      */
@@ -2462,10 +2471,10 @@ size_t * writeSam_discordant(
     }
 
     //Create struct
-    MPI_Type_create_struct(previous_local_readNum, blocklens, indices, oldtypes, &dt_data);
+    MPI_Type_create_struct(mpi_checked_int_count(previous_local_readNum, "MPI datatype entries", split_comm), blocklens, indices, oldtypes, &dt_data);
     MPI_Type_commit(&dt_data);
     pos = 0;
-    res = MPI_Unpack(data_pack, new_data_sz, &pos, MPI_BOTTOM, 1, dt_data, split_comm);
+    res = MPI_Unpack(data_pack, mpi_checked_int_count(new_data_sz, "MPI unpack buffer", split_comm), &pos, MPI_BOTTOM, 1, dt_data, split_comm);
     assert(res == MPI_SUCCESS);
     MPI_Type_free(&dt_data);
 
@@ -2937,7 +2946,8 @@ size_t * writeSam_discordant(
     	free(compressed_header);
 
     	MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
-    	MPI_File_write_all(out, compressed_buff, (size_t)compSize, MPI_BYTE, &status);
+    	ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, newcomm);
+        if (ierr != MPI_SUCCESS) MPI_Abort(newcomm, ierr);
         MPI_Barrier(newcomm);
 
     	//task FINE TUNING FINFO BACK TO READING OPERATIONS
@@ -3031,7 +3041,6 @@ void writeSam_unmapped(
      *
      */
 
-    MPI_Status status;
     size_t j;
     size_t k;
     int ierr;
@@ -3354,7 +3363,8 @@ void writeSam_unmapped(
     MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
 
     //fprintf(stderr, "Rank %d :::::[WRITE] call file_write\n", split_rank);
-    MPI_File_write(out, char_buff_compressed, (size_t)compressed_size, MPI_BYTE, &status);
+    ierr = mpi_file_write_bytes_large(out, char_buff_compressed, compressed_size);
+    if (ierr != MPI_SUCCESS) MPI_Abort(split_comm, ierr);
     /* Every rank must finish writing before rank 0 determines the file end. */
     MPI_Barrier(split_comm);
 
@@ -4849,10 +4859,10 @@ void writeSam_any_dim(
     }
 
 //Create struct
-    MPI_Type_create_struct(local_readNum, blocklens, indices, oldtypes, &dt_data);
+    MPI_Type_create_struct(mpi_checked_int_count(local_readNum, "MPI datatype entries", split_comm), blocklens, indices, oldtypes, &dt_data);
     MPI_Type_commit(&dt_data);
     pos = 0;
-    res = MPI_Unpack(data_pack, new_data_sz, &pos, MPI_BOTTOM, 1, dt_data, split_comm);
+    res = MPI_Unpack(data_pack, mpi_checked_int_count(new_data_sz, "MPI unpack buffer", split_comm), &pos, MPI_BOTTOM, 1, dt_data, split_comm);
     assert(res == MPI_SUCCESS);
 
     MPI_Type_free(&dt_data);
@@ -5408,7 +5418,8 @@ void writeSam_any_dim(
         free(compressed_header);
 
         MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
-        MPI_File_write_all(out, compressed_buff, (size_t)compSize, MPI_BYTE, &status);
+        ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, split_comm_2);
+        if (ierr != MPI_SUCCESS) MPI_Abort(split_comm_2, ierr);
 
     //task FINE TUNING FINFO BACK TO READING OPERATIONS
         /*
@@ -6963,10 +6974,10 @@ size_t *writeSam_any_dim_discordant(
     }
 
 //Create struct
-    MPI_Type_create_struct(local_readNum, blocklens, indices, oldtypes, &dt_data);
+    MPI_Type_create_struct(mpi_checked_int_count(local_readNum, "MPI datatype entries", split_comm), blocklens, indices, oldtypes, &dt_data);
     MPI_Type_commit(&dt_data);
     pos = 0;
-    res = MPI_Unpack(data_pack, new_data_sz, &pos, MPI_BOTTOM, 1, dt_data, split_comm);
+    res = MPI_Unpack(data_pack, mpi_checked_int_count(new_data_sz, "MPI unpack buffer", split_comm), &pos, MPI_BOTTOM, 1, dt_data, split_comm);
     assert(res == MPI_SUCCESS);
 
     MPI_Type_free(&dt_data);
@@ -7512,7 +7523,8 @@ size_t *writeSam_any_dim_discordant(
         free(compressed_header);
 
         MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
-        MPI_File_write_all(out, compressed_buff, (size_t)compSize, MPI_BYTE, &status);
+        ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, split_comm_2);
+        if (ierr != MPI_SUCCESS) MPI_Abort(split_comm_2, ierr);
 
     //task FINE TUNING FINFO BACK TO READING OPERATIONS
         /*

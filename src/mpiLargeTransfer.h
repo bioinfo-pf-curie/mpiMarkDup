@@ -4,7 +4,11 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <mpi.h>
+#include "common.h"
 
 /* These helpers are for contiguous arrays, exact source/tag matching and
  * callers that do not use MPI_Get_count on the returned receive status.
@@ -12,6 +16,15 @@
 #ifndef MPIMARKDUP_MPI_MAX_CHUNK
 #define MPIMARKDUP_MPI_MAX_CHUNK INT_MAX
 #endif
+
+static inline int mpi_checked_int_count(size_t count, const char *description, MPI_Comm comm) {
+    if (count > INT_MAX) {
+        fprintf(stderr, "%s exceeds the supported MPI int count\n", description);
+        MPI_Abort(comm, MPI_ERR_COUNT);
+        abort();
+    }
+    return (int)count;
+}
 
 #if MPIMARKDUP_MPI_MAX_CHUNK < 1 || MPIMARKDUP_MPI_MAX_CHUNK > INT_MAX
 #error "Invalid MPI chunk limit"
@@ -56,6 +69,84 @@ static inline int mpi_recv_large(void *buffer, size_t count,
         if (error != MPI_SUCCESS) return error;
         offset += (size_t)chunk;
     } while (offset < count);
+    return MPI_SUCCESS;
+}
+
+/* Equal-size contiguous exchanges, used by the bitonic sorting network. */
+static inline int mpi_sendrecv_size_t_large(const size_t *sendbuf, size_t *recvbuf,
+                                            size_t count, int partner, int tag,
+                                            MPI_Comm comm) {
+    size_t offset = 0;
+    do {
+        size_t remaining = count - offset;
+        int chunk = remaining > MPIMARKDUP_MPI_MAX_CHUNK
+                        ? MPIMARKDUP_MPI_MAX_CHUNK : (int)remaining;
+        int error = MPI_Sendrecv(offset ? sendbuf + offset : sendbuf, chunk, MPI_SIZE_T,
+                                 partner, tag, offset ? recvbuf + offset : recvbuf,
+                                 chunk, MPI_SIZE_T, partner, tag, comm, MPI_STATUS_IGNORE);
+        if (error != MPI_SUCCESS) return error;
+        offset += (size_t)chunk;
+    } while (offset < count);
+    return MPI_SUCCESS;
+}
+
+/* Preserve MPI_Allgather's rank-major layout without int-sized displacements. */
+static inline int mpi_allgather_size_t_large(const size_t *sendbuf, size_t count,
+                                              size_t *recvbuf, MPI_Comm comm) {
+    int rank, ranks, error;
+    error = MPI_Comm_rank(comm, &rank);
+    if (error != MPI_SUCCESS) return error;
+    error = MPI_Comm_size(comm, &ranks);
+    if (error != MPI_SUCCESS) return error;
+    if (count && (size_t)ranks > SIZE_MAX / count / sizeof(size_t)) return MPI_ERR_COUNT;
+    for (int root = 0; root < ranks; root++) {
+        for (size_t offset = 0; offset < count; ) {
+            size_t remaining = count - offset;
+            int chunk = remaining > MPIMARKDUP_MPI_MAX_CHUNK
+                            ? MPIMARKDUP_MPI_MAX_CHUNK : (int)remaining;
+            size_t *part = recvbuf + (size_t)root * count + offset;
+            if (rank == root) memcpy(part, sendbuf + offset, (size_t)chunk * sizeof(size_t));
+            error = MPI_Bcast(part, chunk, MPI_SIZE_T, root, comm);
+            if (error != MPI_SUCCESS) return error;
+            offset += (size_t)chunk;
+        }
+    }
+    return MPI_SUCCESS;
+}
+
+static inline int mpi_file_write_bytes_large(MPI_File file, const void *buffer, size_t count) {
+    size_t offset = 0;
+    do {
+        size_t remaining = count - offset;
+        int chunk = remaining > MPIMARKDUP_MPI_MAX_CHUNK
+                        ? MPIMARKDUP_MPI_MAX_CHUNK : (int)remaining;
+        const void *part = offset ? (const char *)buffer + offset : buffer;
+        int error = MPI_File_write(file, part, chunk, MPI_BYTE, MPI_STATUS_IGNORE);
+        if (error != MPI_SUCCESS) return error;
+        offset += (size_t)chunk;
+    } while (offset < count);
+    return MPI_SUCCESS;
+}
+
+/* Every rank must participate in each collective round, including ranks
+ * whose local buffer has already been completely written. */
+static inline int mpi_file_write_all_bytes_large(MPI_File file, const void *buffer,
+                                                  size_t count, MPI_Comm comm) {
+    size_t maximum = 0;
+    int error = MPI_Allreduce(&count, &maximum, 1, MPI_SIZE_T, MPI_MAX, comm);
+    if (error != MPI_SUCCESS) return error;
+    size_t offset = 0;
+    do {
+        size_t remaining = offset < count ? count - offset : 0;
+        int chunk = remaining > MPIMARKDUP_MPI_MAX_CHUNK
+                        ? MPIMARKDUP_MPI_MAX_CHUNK : (int)remaining;
+        const void *part = chunk && offset ? (const char *)buffer + offset : buffer;
+        error = MPI_File_write_all(file, part, chunk, MPI_BYTE, MPI_STATUS_IGNORE);
+        if (error != MPI_SUCCESS) return error;
+        size_t max_remaining = maximum - offset;
+        offset += max_remaining > MPIMARKDUP_MPI_MAX_CHUNK
+                      ? MPIMARKDUP_MPI_MAX_CHUNK : max_remaining;
+    } while (offset < maximum);
     return MPI_SUCCESS;
 }
 

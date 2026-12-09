@@ -191,7 +191,8 @@ int create_send_datatype_for_unsigned_int(int rank, int size, size_t *num_reads_
 			//MPI_Get_address(dest_size[(i+rank)%size], &indices[j]);
 			indices[j] = (MPI_Aint)dest_size[(i+rank)%size];
 			(*recv_index)[j] = (i+rank)%size;
-			blocklens[j] = (int)(num_reads_by_procs[(i+rank)%size]);
+			blocklens[j] = mpi_checked_int_count(num_reads_by_procs[(i+rank)%size],
+			                                     "MPI datatype block", MPI_COMM_WORLD);
 			total += blocklens[j];
 			oldtypes[j] = MPI_UNSIGNED;
 
@@ -257,7 +258,8 @@ int create_send_datatype_for_size(int rank, int size, size_t *num_reads_by_procs
 			//MPI_Get_address(dest_size[(i+rank)%size], &indices[j]);
 			indices[j] = (MPI_Aint)dest_size[(i+rank)%size];
 			(*recv_index)[j] = (i+rank)%size;
-			blocklens[j] = (int)(num_reads_by_procs[(i+rank)%size]);
+			blocklens[j] = mpi_checked_int_count(num_reads_by_procs[(i+rank)%size],
+			                                     "MPI datatype block", MPI_COMM_WORLD);
 			total += blocklens[j];
 			oldtypes[j] = MPI_INT;
 
@@ -320,7 +322,8 @@ int create_send_datatype_for_offsets(int rank, int size, size_t *num_reads_by_pr
 			MPI_Get_address(dest_offsets[(i+rank)%size], &indices[j]);
 			//indices[j] = dest_offsets[(i+rank)%size];
 			(*recv_index)[j] = (i+rank)%size;
-			blocklens[j] = (int)(num_reads_by_procs[(i+rank)%size]);
+			blocklens[j] = mpi_checked_int_count(num_reads_by_procs[(i+rank)%size],
+			                                     "MPI datatype block", MPI_COMM_WORLD);
 			total += blocklens[j];
 			oldtypes[j] = MPI_LONG_LONG_INT;
 
@@ -382,7 +385,8 @@ int create_send_datatype_for_reads(int rank, int size, size_t *buffs, char** dat
 		if (vect[i] != 0){
 			MPI_Get_address(data[(i+rank)%size], &indices[j]);
 			(*recv_index)[j] = (i+rank)%size;
-			blocklens[j] = (int)buffs[(i+rank)%size];
+			blocklens[j] = mpi_checked_int_count(buffs[(i+rank)%size],
+			                                     "MPI datatype byte block", MPI_COMM_WORLD);
 			total += blocklens[j];
 			oldtypes[j] = MPI_CHAR;
 

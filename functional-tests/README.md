@@ -22,9 +22,12 @@ classification. The suite includes a six-record fixture run with eight ranks,
 so some ranks receive no reads.
 
 The MPI transfer test forces a three-element chunk size to exercise multiple
-messages and zero-length transfers without allocating large arrays.
+messages, equal-size exchanges, all-gather, and zero-length transfers without
+allocating large arrays. The pipeline can also be built with
+`-DMPIMARKDUP_MPI_MAX_CHUNK=3` to exercise chunking in functional tests.
 
 These small tests do not establish large-file safety. The marked-read
 compression paths reject per-rank input or compressed output above `INT_MAX`
-bytes, and some other MPI transfers still use `int` counts. A successful
-end-to-end run on a representative large dataset is still needed.
+bytes. Some packed and derived MPI datatype operations also explicitly reject
+counts above `INT_MAX`; not every collective or allocation has been audited.
+A successful end-to-end run on a representative large dataset is still needed.
