@@ -729,17 +729,8 @@ void shareHpAndConstructHtbl(hashTable *htbl, readInfo **arr, size_t size, MPI_C
     MPI_Allreduce(&local_error, &any_error, 1, MPI_INT, MPI_MAX, comm);
     if (any_error) MPI_Abort(comm, EXIT_FAILURE);
     hashParam  hp ;
-    int maxSize = 0;
-    size_t i;
-    MPI_Allreduce(&size, &maxSize, 1, MPI_INT, MPI_MAX, comm);
-
-    int actualSize = 0;
-
-    for ( i = 0; i < size; i++) {
-        if (arr[i]) {
-            actualSize++;
-        }
-    }
+    size_t maxSize = 0;
+    MPI_Allreduce(&size, &maxSize, 1, MPI_SIZE_T, MPI_MAX, comm);
 
     if (rank == 0) {
         //hp.a = rand() + 1;

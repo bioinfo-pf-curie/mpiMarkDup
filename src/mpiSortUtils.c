@@ -40,6 +40,7 @@ i*/
 #include <limits.h>
 #include "log.h"
 #include "parser.h"
+#include "common.h"
 
 /**************************************************
  *
@@ -250,22 +251,24 @@ void chosen_split_rank_gather_size_t(MPI_Comm split_comm, int rank, int num_proc
 				assert( temp_buf !=0);
 				*/
 
-				size_t temp_buf[size_per_jobs[j2]];
-				temp_buf[size_per_jobs[j2]] = 0;
-				assert(temp_buf !=0 );
-				MPI_Recv(temp_buf, size_per_jobs[j2], MPI_LONG_LONG_INT, j2, 0, split_comm, &status);
-
-				size_t st = start_size_per_job[j2];
-				for (k = 0; k < size_per_jobs[j2]; k++){
-					all_data[st] = temp_buf[k];
-					st++;
+				for (size_t offset = 0; offset < size_per_jobs[j2]; ) {
+					size_t remaining = size_per_jobs[j2] - offset;
+					int count = remaining > INT_MAX ? INT_MAX : (int)remaining;
+					MPI_Recv(all_data + start_size_per_job[j2] + offset,
+					         count, MPI_SIZE_T, j2, 0, split_comm, &status);
+					offset += (size_t)count;
 				}
 
 			}
 		}
 	}
 	else{
-		MPI_Send(data, size, MPI_LONG_LONG_INT, master,  0, split_comm);
+		for (size_t offset = 0; offset < size; ) {
+			size_t remaining = size - offset;
+			int count = remaining > INT_MAX ? INT_MAX : (int)remaining;
+			MPI_Send(data + start_index + offset, count, MPI_SIZE_T, master, 0, split_comm);
+			offset += (size_t)count;
+		}
 	}
 
 }
@@ -338,6 +341,7 @@ int Insert(skip_list *sl, size_t elem) {
 	int i; 
 	bool newLevel; 
 	skip_node *node, *tmp, *tmp2; 
+	if (sl->nElems == INT_MAX) return ERROR_CREATION;
 
 	node = sl->head; 
 	while(node->level != 0) {
@@ -525,4 +529,3 @@ int deleteOneElement(skip_list *sl, size_t elem) {
 	sl->nElems--;
 	return SUCCESS;
 }
-

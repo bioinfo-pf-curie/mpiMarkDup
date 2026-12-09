@@ -2202,8 +2202,12 @@ int main (int argc, char *argv[]) {
                           MPI_LONG_LONG_INT, chosen_rank, MPI_COMM_WORLD);
                 offset += (size_t)count;
             }
-            for (j = 0; j < *total_disc_duplicates; j++)
-                Insert(&sl, all_disc_duplicate_offset_source[j]);
+            for (j = 0; j < *total_disc_duplicates; j++) {
+                if (Insert(&sl, all_disc_duplicate_offset_source[j]) != SUCCESS) {
+                    fprintf(stderr, "Too many discordant duplicate offsets for skip list\n");
+                    MPI_Abort(MPI_COMM_WORLD, 1);
+                }
+            }
         }
 
         //we free the file pointer

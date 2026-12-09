@@ -44,6 +44,12 @@
 #include "markDuplicatesDiscordant.h"
 #include "createLBList.h"
 #include "log.h"
+#include "mpiLargeTransfer.h"
+
+/* MPI_Send/MPI_Recv here transfer contiguous arrays or headers; no caller
+ * inspects the receive status count. Derived MPI_BOTTOM calls use Sendrecv. */
+#define MPI_Send mpi_send_large
+#define MPI_Recv mpi_recv_large
 
 /* Header compression is independent of the size of the read buffer. */
 static void append_compressed_header(uint8_t **buffer, int *used,
@@ -60,6 +66,51 @@ static void append_compressed_header(uint8_t **buffer, int *used,
         abort();
     }
     *buffer = expanded;
+    memcpy(*buffer + *used, block, (size_t)length);
+    *used += length;
+}
+
+static int checked_compression_length(const char *text) {
+    if (!text) {
+        fprintf(stderr, "Missing input buffer for compression\n");
+        MPI_Abort(MPI_COMM_WORLD, 1);
+        abort();
+    }
+    size_t length = strlen(text);
+    if (length > INT_MAX) {
+        fprintf(stderr, "Per-rank compression input exceeds INT_MAX bytes\n");
+        MPI_Abort(MPI_COMM_WORLD, 1);
+        abort();
+    }
+    return (int)length;
+}
+
+static void append_compressed_data(uint8_t **buffer, size_t *capacity,
+                                   int *used, const void *block, int length) {
+    if (length <= 0 || *used > INT_MAX - length) {
+        fprintf(stderr, "Compressed data exceeds INT_MAX bytes or compression failed\n");
+        MPI_Abort(MPI_COMM_WORLD, 1);
+        abort();
+    }
+    size_t needed = (size_t)*used + (size_t)length;
+    if (needed > *capacity) {
+        size_t next = *capacity ? *capacity : 65536;
+        while (next < needed) {
+            if (next > (size_t)INT_MAX / 2) {
+                next = needed;
+                break;
+            }
+            next *= 2;
+        }
+        uint8_t *expanded = realloc(*buffer, next);
+        if (!expanded) {
+            fprintf(stderr, "Unable to allocate compressed data buffer\n");
+            MPI_Abort(MPI_COMM_WORLD, 1);
+            abort();
+        }
+        *buffer = expanded;
+        *capacity = next;
+    }
     memcpy(*buffer + *used, block, (size_t)length);
     *used += length;
 }
@@ -1564,7 +1615,7 @@ void writeSam(
     	fp = calloc(1, sizeof(BGZF));
     	int block_length = MAX_BLOCK_SIZE;
     	int bytes_written;
-    	int length = strlen(char_buff_uncompressed_with_duplicates);
+    	int length = checked_compression_length(char_buff_uncompressed_with_duplicates);
 
     	fp->open_mode = 'w';
     	fp->uncompressed_block_size = MAX_BLOCK_SIZE;
@@ -1592,7 +1643,8 @@ void writeSam(
     	input = (void *)char_buff_uncompressed_with_duplicates;
     	block_length = fp->uncompressed_block_size;
     	bytes_written = 0;
-    	uint8_t *compressed_buff =  malloc(strlen(char_buff_uncompressed_with_duplicates) * sizeof(uint8_t));
+    	uint8_t *compressed_buff = NULL;
+        size_t compressed_capacity = 0;
 
     	//if (rank == master_job_phase_2) {
     	//    fprintf(stderr, "rank %d :::: start loop compression \n", rank);
@@ -1619,8 +1671,8 @@ void writeSam(
 
             		// count = fwrite(fp->compressed_block, 1, block_length, fp->file);
             		// we replace the fwrite with a memcopy
-            		memcpy(compressed_buff + compressed_size, fp->compressed_block, block_length);
-            		compressed_size += block_length;
+            		append_compressed_data(&compressed_buff, &compressed_capacity,
+            		                       &compressed_size, fp->compressed_block, block_length);
             		fp->block_address += block_length;
         	}
 
@@ -2673,7 +2725,7 @@ size_t * writeSam_discordant(
     	fp = calloc(1, sizeof(BGZF));
     	int block_length = MAX_BLOCK_SIZE;
     	int bytes_written;
-    	int length = strlen(char_buff_uncompressed_with_duplicates);
+    	int length = checked_compression_length(char_buff_uncompressed_with_duplicates);
 
     	fp->open_mode = 'w';
     	fp->uncompressed_block_size = MAX_BLOCK_SIZE;
@@ -2701,7 +2753,8 @@ size_t * writeSam_discordant(
     	input = (void *)char_buff_uncompressed_with_duplicates;
     	block_length = fp->uncompressed_block_size;
     	bytes_written = 0;
-    	uint8_t *compressed_buff =  malloc(strlen(char_buff_uncompressed_with_duplicates) * sizeof(uint8_t));
+    	uint8_t *compressed_buff = NULL;
+        size_t compressed_capacity = 0;
 
     	//if (rank == master_job_phase_2) {
     	//    fprintf(stderr, "rank %d :::: start loop compression \n", rank);
@@ -2728,8 +2781,8 @@ size_t * writeSam_discordant(
 
             		// count = fwrite(fp->compressed_block, 1, block_length, fp->file);
             		// we replace the fwrite with a memcopy
-            		memcpy(compressed_buff + compressed_size, fp->compressed_block, block_length);
-            		compressed_size += block_length;
+            		append_compressed_data(&compressed_buff, &compressed_capacity,
+            		                       &compressed_size, fp->compressed_block, block_length);
             		fp->block_address += block_length;
         	}
 
@@ -5135,7 +5188,7 @@ void writeSam_any_dim(
         fp = calloc(1, sizeof(BGZF));
         int block_length = MAX_BLOCK_SIZE;
         int bytes_written;
-        int length = strlen(char_buff_uncompressed_with_duplicates);
+        int length = checked_compression_length(char_buff_uncompressed_with_duplicates);
 
         fp->open_mode = 'w';
         fp->uncompressed_block_size = MAX_BLOCK_SIZE;
@@ -5163,7 +5216,8 @@ void writeSam_any_dim(
         input = (void *)char_buff_uncompressed_with_duplicates;
         block_length = fp->uncompressed_block_size;
         bytes_written = 0;
-        uint8_t *compressed_buff =  malloc((strlen(char_buff_uncompressed_with_duplicates) + 1) * sizeof(uint8_t));
+        uint8_t *compressed_buff = NULL;
+        size_t compressed_capacity = 0;
 
         //if (rank == master_job_phase_2) {
         //    fprintf(stderr, "rank %d :::: start loop compression \n", rank);
@@ -5193,8 +5247,8 @@ void writeSam_any_dim(
 
                 // count = fwrite(fp->compressed_block, 1, block_length, fp->file);
                 // we replace the fwrite with a memcopy
-                memcpy(compressed_buff + compressed_size, fp->compressed_block, block_length);
-                compressed_size += block_length;
+                append_compressed_data(&compressed_buff, &compressed_capacity,
+                                       &compressed_size, fp->compressed_block, block_length);
                 fp->block_address += block_length;
             }
 
@@ -7238,7 +7292,7 @@ size_t *writeSam_any_dim_discordant(
         fp = calloc(1, sizeof(BGZF));
         int block_length = MAX_BLOCK_SIZE;
         int bytes_written;
-        int length = strlen(char_buff_uncompressed_with_duplicates);
+        int length = checked_compression_length(char_buff_uncompressed_with_duplicates);
 
         fp->open_mode = 'w';
         fp->uncompressed_block_size = MAX_BLOCK_SIZE;
@@ -7266,7 +7320,8 @@ size_t *writeSam_any_dim_discordant(
         input = (void *)char_buff_uncompressed_with_duplicates;
         block_length = fp->uncompressed_block_size;
         bytes_written = 0;
-        uint8_t *compressed_buff =  malloc((strlen(char_buff_uncompressed_with_duplicates) + 1) * sizeof(uint8_t));
+        uint8_t *compressed_buff = NULL;
+        size_t compressed_capacity = 0;
 
         //if (rank == master_job_phase_2) {
         //    fprintf(stderr, "rank %d :::: start loop compression \n", rank);
@@ -7296,8 +7351,8 @@ size_t *writeSam_any_dim_discordant(
 
                 // count = fwrite(fp->compressed_block, 1, block_length, fp->file);
                 // we replace the fwrite with a memcopy
-                memcpy(compressed_buff + compressed_size, fp->compressed_block, block_length);
-                compressed_size += block_length;
+                append_compressed_data(&compressed_buff, &compressed_capacity,
+                                       &compressed_size, fp->compressed_block, block_length);
                 fp->block_address += block_length;
             }
 
@@ -7565,4 +7620,3 @@ size_t *writeSam_any_dim_discordant(
 
 
 }
-

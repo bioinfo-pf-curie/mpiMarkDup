@@ -95,12 +95,23 @@ static void mixed_operations(void **state) {
     assert_int_equal(Destroy(&list), SUCCESS);
 }
 
+static void count_limit(void **state) {
+    (void)state;
+    skip_list list;
+    assert_int_equal(Create(&list), SUCCESS);
+    list.nElems = INT_MAX;
+    assert_int_equal(Insert(&list, 123), ERROR_CREATION);
+    list.nElems = 0;
+    assert_int_equal(Destroy(&list), SUCCESS);
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(empty_list),
         cmocka_unit_test(populated_list),
         cmocka_unit_test(full_width_offsets),
         cmocka_unit_test(mixed_operations),
+        cmocka_unit_test(count_limit),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

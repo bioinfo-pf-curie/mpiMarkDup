@@ -55,6 +55,12 @@
 
 #include "log.h"
 #include "sortAnyDim.h"
+#include "mpiLargeTransfer.h"
+
+/* The point-to-point calls in this file exchange contiguous arrays with
+ * matching counts and do not inspect receive status counts. */
+#define MPI_Send mpi_send_large
+#define MPI_Recv mpi_recv_large
 
 typedef struct {
 	size_t offset;
