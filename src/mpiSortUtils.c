@@ -334,20 +334,20 @@ int Destroy(skip_list *sl) {
 	}
 }
 
-int Insert(skip_list *sl, int elem) {
+int Insert(skip_list *sl, size_t elem) {
 	int i; 
 	bool newLevel; 
 	skip_node *node, *tmp, *tmp2; 
 
 	node = sl->head; 
 	while(node->level != 0) {
-		if(node->key <= elem && node->next->key <= elem) {
+		if(node->next->next != NULL && node->next->key < elem) {
 			node = node->next;
 		} else {
 			node = node->down; 	
 		}
 	} 
-	while(elem > node->key) {
+	while(node->next->next != NULL && node->next->key < elem) {
 		node = node->next; 
 	}
 
@@ -356,16 +356,15 @@ int Insert(skip_list *sl, int elem) {
 	tmp->level = 0;
 	tmp->up = NULL;  
 	tmp->down = NULL; 
-	tmp->next = node; 
-	tmp->prev = node->prev;
-	node->prev->next = tmp;
-	node->prev = tmp;
-	node = tmp->prev;  
+	tmp->next = node->next;
+	tmp->prev = node;
+	node->next->prev = tmp;
+	node->next = tmp;
 	i = 1;  
 	while((rand()%2) == 0) {
 		newLevel = false; 
 		while(node->up == NULL && !newLevel) {
-			if((node->key == INFINITE_NEGATIVE) && (node->level == sl->head->level)) newLevel = true; 
+			if(node->prev == NULL && node->level == sl->head->level) newLevel = true;
 			else node = node->prev;
 		}
 		if(newLevel) {
@@ -392,7 +391,7 @@ int Insert(skip_list *sl, int elem) {
 	return 0;
 }
 
-int Delete(skip_list *sl, int elem) {
+int Delete(skip_list *sl, size_t elem) {
 	bool present; 
 
 	if(Exist(*sl)) {
@@ -416,48 +415,36 @@ int Length(skip_list sl, int *length) {
 	} 
 }
 
-int Search(skip_list sl, int elem, bool *found) {
-	skip_node *tmp; 
-	tmp = sl.head; 
-	*found = false; 
-	if(Exist(sl)) {
-		while(!(*found) && elem >= tmp->key) {
-			if(elem == tmp->key) *found = true; 
-			else {
-				if(tmp->next->key > elem && tmp->level != 0) tmp = tmp->down; 	
-				else tmp = tmp->next; 
-				} 
-			
+int Search(skip_list sl, size_t elem, bool *found) {
+	*found = false;
+	if (!Exist(sl)) return NOT_DELETED_LIST;
+	skip_node *node = sl.head;
+	for (;;) {
+		while (node->next->next != NULL && node->next->key < elem)
+			node = node->next;
+		if (node->next->next != NULL && node->next->key == elem) {
+			*found = true;
+			return SUCCESS;
 		}
-		return SUCCESS; 
-	} else return NOT_DELETED_LIST; 
-	
+		if (node->level == 0) return SUCCESS;
+		node = node->down;
+	}
 }
 
-int Cost_Search(skip_list sl, int elem, int *cost) {
-	skip_node *tmp; 
-	bool found; 
-
-	tmp = sl.head; 
-	found = false; 
-
-	*cost = 0; 
-	if(Exist(sl)) {
-		while(!found && elem >= tmp->key) {
-			if(elem == tmp->key) found = true; 
-			else {
-				if(tmp->next->key > elem && tmp->level != 0) tmp = tmp->down;
-				else tmp = tmp->next; 
-				(*cost)++; 
-			}
+int Cost_Search(skip_list sl, size_t elem, int *cost) {
+	*cost = 0;
+	if (!Exist(sl)) return NOT_DELETED_LIST;
+	skip_node *node = sl.head;
+	for (;;) {
+		while (node->next->next != NULL && node->next->key < elem) {
+			node = node->next;
+			(*cost)++;
 		}
-		if(found) {
+		if (node->next->next != NULL && node->next->key == elem)
 			return SUCCESS;
-		} else {
-			return ELEMENT_NOT_FOUND; 
-		} 
-	} else {
-		return NOT_DELETED_LIST; 
+		if (node->level == 0) return ELEMENT_NOT_FOUND;
+		node = node->down;
+		(*cost)++;
 	}
 }
 
@@ -485,11 +472,10 @@ int createNewUpperLayer(skip_list *sl) {
 		sl->head = sl->head->up;  
 		sl->tail = sl->tail->up; 
 
-		sl->head->key = INFINITE_NEGATIVE; 
-		sl->tail->key = INFINITE_POSITIVE;
-
 		sl->head->next = sl->tail; 
 		sl->tail->prev = sl->head; 
+		sl->head->prev = NULL;
+		sl->tail->next = NULL;
 
 		sl->head->down = tmp; 
 		sl->tail->down = tmp2; 
@@ -515,39 +501,28 @@ int deleteUpperLayer(skip_list *sl) {
 	return SUCCESS; 
 }
  
-int deleteOneElement(skip_list *sl, int elem) {
-	skip_node *tmp, *tmp2; 
-	bool found, end; 
-
-	tmp = sl->head; 
-	found = false; 
-	while(!found && elem >= tmp->key) {
-		if(elem == tmp->key) found = true; 
-		else {
-			if(tmp->next->key > elem && tmp->level != 0) tmp = tmp->down;
-			else tmp = tmp->next; 
+int deleteOneElement(skip_list *sl, size_t elem) {
+	skip_node *node = sl->head;
+	for (;;) {
+		while (node->next->next != NULL && node->next->key < elem)
+			node = node->next;
+		if (node->next->next != NULL && node->next->key == elem) {
+			node = node->next;
+			break;
 		}
+		if (node->level == 0) return ELEMENT_NOT_FOUND;
+		node = node->down;
 	}
-	if(found) {
-		end = false; 
-		do {
-			if((tmp->prev->key == INFINITE_NEGATIVE) && (tmp->next->key == INFINITE_POSITIVE) && (tmp->level > 0))
-				deleteUpperLayer(&(*sl)); 
-			else {
-				tmp->prev->next = tmp->next;
-				tmp->next->prev = tmp->prev;   
-			}
-
-			tmp2 = tmp; 
-			if(tmp->level == 0) end = true; 
-			else tmp = tmp->down; 
-			free(tmp2);   
-		} while(!end && tmp != NULL); 
-		sl->nElems--;
-		return SUCCESS;
-	} else {
-		return ELEMENT_NOT_FOUND; 
-	} 	
+	while (node != NULL) {
+		skip_node *down = node->down;
+		node->prev->next = node->next;
+		node->next->prev = node->prev;
+		free(node);
+		node = down;
+	}
+	while (sl->head->level > 0 && sl->head->next == sl->tail)
+		deleteUpperLayer(sl);
+	sl->nElems--;
+	return SUCCESS;
 }
-
 

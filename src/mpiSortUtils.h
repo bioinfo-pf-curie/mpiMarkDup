@@ -153,14 +153,9 @@ void chosen_split_rank_gather_size_t(
 #define ERROR_WALK 7
 #define ERROR_CREATION_CAPA_SUPERIOR 8
 
-#define INFINITE_POSITIVE INT_MAX
-#define INFINITE_NEGATIVE INT_MIN
-
-// Used for showing elements in test
-#define INDETERMINATE (INT_MAX-1)
-
 typedef struct skip_node_t {
-	int key, level; 
+	size_t key;
+	int level;
 	struct skip_node_t *prev, *next; 
 	struct skip_node_t *down, *up; 
 } skip_node; 
@@ -172,17 +167,17 @@ typedef struct skip_list_t {
 
 int Create(skip_list *sl);
 int Destroy(skip_list *sl);
-int Insert(skip_list *sl, int elem);
-int Delete(skip_list *sl, int elem);
+int Insert(skip_list *sl, size_t elem);
+int Delete(skip_list *sl, size_t elem);
 int Length(skip_list sl, int *length);
-int Search(skip_list sl, int elem, bool *found);
-int Cost_Search(skip_list sl, int elem, int *cost);
+int Search(skip_list sl, size_t elem, bool *found);
+int Cost_Search(skip_list sl, size_t elem, int *cost);
 
 // Funcions auxiliars
 bool Exist(skip_list sl); 
 int createNewUpperLayer(skip_list *sl); 
 int deleteUpperLayer(skip_list *sl); 
-int deleteOneElement(skip_list *sl, int elem); 
+int deleteOneElement(skip_list *sl, size_t elem);
 
 
 #endif
