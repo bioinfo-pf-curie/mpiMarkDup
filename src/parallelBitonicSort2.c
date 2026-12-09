@@ -73,6 +73,19 @@
 #define index_mpi_t MPI_LONG_LONG_INT
 
 static MPI_Comm COMM_WORLD;
+static int use_source_offset;
+static size_t *sort_coordinates;
+static size_t *sort_offsets;
+
+/* Original file offsets break coordinate ties for the stable sort. */
+static int compare_coordinate_offset(const void *a, const void *b) {
+    size_t i = *(const size_t *)a, j = *(const size_t *)b;
+    if (sort_coordinates[i] != sort_coordinates[j])
+        return sort_coordinates[i] < sort_coordinates[j] ? -1 : 1;
+    if (sort_offsets[i] != sort_offsets[j])
+        return sort_offsets[i] < sort_offsets[j] ? -1 : 1;
+    return (i > j) - (i < j);
+}
 
 /********************************************************************/
 
@@ -90,7 +103,7 @@ static int compare_size_t_V2(const void *a, const void *b){
 
 }
 
-void ParallelBitonicSort2(
+static void ParallelBitonicSort2Impl(
 		MPI_Comm split_comm,
 		int my_rank,
 		int dimension,
@@ -99,7 +112,7 @@ void ParallelBitonicSort2(
 		int *local_list2, 		//stand for read rank
 		size_t *local_list3,	//stand for read offset source
 		int *local_list4,    	//stand for original rank offset source
-		size_t list_size) {
+		size_t list_size, int stable) {
 
 	// In this version of bitonic there is no more index.
 	// Everything is sorted according
@@ -109,6 +122,7 @@ void ParallelBitonicSort2(
     unsigned  and_bit;
     size_t k = 0;
     COMM_WORLD = split_comm;
+    use_source_offset = stable;
 
     Local_sort2(list_size, local_list, local_list1, local_list2, local_list3, local_list4);
 
@@ -154,6 +168,17 @@ void ParallelBitonicSort2(
     }
 }
 
+void ParallelBitonicSort2(MPI_Comm comm, int rank, int dimension, size_t *keys,
+                          int *sizes, int *ranks, size_t *offsets, int *dest,
+                          size_t count) {
+    ParallelBitonicSort2Impl(comm, rank, dimension, keys, sizes, ranks, offsets, dest, count, 0);
+}
+
+void ParallelBitonicSort2Stable(MPI_Comm comm, int rank, int dimension, size_t *keys,
+                                int *sizes, int *ranks, size_t *offsets, int *dest,
+                                size_t count) {
+    ParallelBitonicSort2Impl(comm, rank, dimension, keys, sizes, ranks, offsets, dest, count, 1);
+}
 
 /*********************************************************************/
 void Local_sort2(
@@ -187,7 +212,13 @@ void Local_sort2(
 	}
 
 	base_arr2 = local_keys;
-	MergeSortMain(index_vector, list_size);
+	if (use_source_offset) {
+		sort_coordinates = local_keys;
+		sort_offsets = local_keys3;
+		qsort(index_vector, list_size, sizeof(*index_vector), compare_coordinate_offset);
+	} else {
+		MergeSortMain(index_vector, list_size);
+	}
 	//bitonic_qksort2(index_vector, list_size, 0, list_size - 1, compare_size_t);
 
 	//then we apply loac index to local_keys
@@ -502,7 +533,9 @@ void Merge_list_low2(
     scratch_list_key4[0] = 0;
 
     for (i = 0; i < list_size; i++){
-        if (list_key[index1] <= list_tmp_key[index2]) {
+        if (list_key[index1] < list_tmp_key[index2] ||
+            (list_key[index1] == list_tmp_key[index2] &&
+             (!use_source_offset || list_key3[index1] <= list_tmp_key3[index2]))) {
 
         	scratch_list_key[i]  = list_key[index1];
         	scratch_list_key1[i] = list_key1[index1];
@@ -577,7 +610,9 @@ void Merge_list_high2(
     MPI_Comm_rank(COMM_WORLD, &rank);
     for (i = list_size - 1;; i--){
 
-        if (list_key[index1] >= list_tmp_key[index2]) {
+        if (list_key[index1] > list_tmp_key[index2] ||
+            (list_key[index1] == list_tmp_key[index2] &&
+             (!use_source_offset || list_key3[index1] >= list_tmp_key3[index2]))) {
 
         	scratch_list_key[i]  = list_key[index1];
         	scratch_list_key1[i] = list_key1[index1];

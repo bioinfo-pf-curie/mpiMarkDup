@@ -4876,7 +4876,7 @@ void writeSam_any_dim(
      */ 
 
      MPI_Comm split_comm_2;
-     int chosen_rank;
+     int chosen_rank = 0;
      int i1 = 0;
      int val_tmp2 = 0;
      int val_tmp1 = 0;
@@ -4894,7 +4894,7 @@ void writeSam_any_dim(
         //the rank 0 chose the first rank with reads to sort
         i1 = 0;
 
-        while ((localReadsNum_rank0[i1] == 0) && (i1 < num_proc)) {
+        while (i1 < num_proc && localReadsNum_rank0[i1] == 0) {
             chosen_rank++;
             i1++;
         }
@@ -6990,7 +6990,7 @@ size_t *writeSam_any_dim_discordant(
      */ 
 
      MPI_Comm split_comm_2;
-     int chosen_rank;
+     int chosen_rank = 0;
      int i1 = 0;
      int val_tmp2 = 0;
      int val_tmp1 = 0;
@@ -7008,7 +7008,7 @@ size_t *writeSam_any_dim_discordant(
         //the rank 0 chose the first rank with reads to sort
         i1 = 0;
 
-        while ((localReadsNum_rank0[i1] == 0) && (i1 < num_proc)) {
+        while (i1 < num_proc && localReadsNum_rank0[i1] == 0) {
             chosen_rank++;
             i1++;
         }
@@ -7550,6 +7550,5 @@ size_t *writeSam_any_dim_discordant(
 
 
 }
-
 
 

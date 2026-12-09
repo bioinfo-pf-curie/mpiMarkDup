@@ -27,6 +27,9 @@
 
 #include <mpi.h>
 
+void ParallelBitonicSort2Stable(MPI_Comm comm, int rank, int dimension,
+        size_t *keys, int *sizes, int *ranks, size_t *offsets, int *dest,
+        size_t count);
 //typedef size_t size_t;
 void Generate_local_list2(
 		size_t list_size,

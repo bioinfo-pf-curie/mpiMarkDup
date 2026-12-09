@@ -60,8 +60,6 @@ void parallel_sort_any_dim(						//dimensions for parabitonic
 		CHTbl *htblref,
 		CHTbl *htblrg,
 		char *chrName,
-		size_t *disc_dup_offset_source,
-		size_t *disc_dup_number,
 		skip_list *list
 		);
 

@@ -1175,7 +1175,7 @@ int main (int argc, char *argv[]) {
 
                 time_count = MPI_Wtime();
 
-                ParallelBitonicSort2(
+                ParallelBitonicSort2Stable(
                     split_comm,
                     split_rank,
                     dimensions,
@@ -1994,14 +1994,6 @@ int main (int argc, char *argv[]) {
                     }
                     */
 
-		    // we create a skip list
-		    time_count = MPI_Wtime();
-
-		    for (j = 0; j < *total_disc_duplicates; j++) 
-        			Insert(&sl,all_disc_duplicate_offset_source[j]);
-
-
-		    //fprintf(stderr, "SKIPLIST TIME TO CREATE %f \n", MPI_Wtime() - time_count);		    
                     free(tmp_vec);
                     free(tmp_vec2);
                     free(local_disc_duplicate_offset_source);
@@ -2062,7 +2054,7 @@ int main (int argc, char *argv[]) {
                  *
                  */
 
-                if (i == nbchr - 1){
+                if (i == nbchr - 2){
 
                     local_disc_duplicate_offset_source = parallel_sort_any_dim_discordant(
                                                                     dimensions,                 //dimension for parabitonic
@@ -2154,12 +2146,6 @@ int main (int argc, char *argv[]) {
                         }
                     }
                     
-                    for ( j = 0; j < ind; j++) {
-                        //disc_dup_offset_source[0][j] = disc_dup_offset_source_tmp[j];
-                        if ( rank == 0 )
-                            fprintf(stderr, " TRACE 1 tmp_vec2[%zu] =%zu \n", j, all_disc_duplicate_offset_source[j]);
-                    }
-        
                     free(tmp_vec);
                     free(tmp_vec2);
                     free(local_disc_duplicate_offset_source);
@@ -2189,8 +2175,6 @@ int main (int argc, char *argv[]) {
 					    &ref_htbl,
 					    &rg_htbl,
                                             chrNames[i],
-                                            all_disc_duplicate_offset_source,
-                                            total_disc_duplicates,
 					    &sl
                                             );
                 }
@@ -2205,6 +2189,17 @@ int main (int argc, char *argv[]) {
 
         //we put a barrier before freeing pointers
         MPI_Barrier(MPI_COMM_WORLD);
+        /* Chromosome communicators may include ranks that had no discordant
+         * reads, so publish duplicate offsets to every rank before continuing. */
+        if (i == nbchr - 2) {
+            MPI_Bcast(total_disc_duplicates, 1, MPI_LONG_LONG_INT, chosen_rank, MPI_COMM_WORLD);
+            if (local_color != 0)
+                all_disc_duplicate_offset_source = calloc(*total_disc_duplicates, sizeof(size_t));
+            MPI_Bcast(all_disc_duplicate_offset_source, *total_disc_duplicates,
+                      MPI_LONG_LONG_INT, chosen_rank, MPI_COMM_WORLD);
+            for (j = 0; j < *total_disc_duplicates; j++)
+                Insert(&sl, all_disc_duplicate_offset_source[j]);
+        }
 
         //we free the file pointer
         //if  (file_pointer_to_free) {

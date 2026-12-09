@@ -820,13 +820,18 @@ void markDuplicatePairs(llist_t *cluster, hashTable *htbl, int *totalDuplica, in
         // in case phredscore are equals
         if (node->read->pairPhredScore == bestScore){        
 
-            // in tiebreak we use index of the read in the file after sorting
+            // Use the earlier index of either end, so both ranks select the
+            // same pair when mates are processed on different ranks.
             // 0 should never happend in this case
             //from markduplicate
             //https://github.com/broadinstitute/picard/blob/master/src/main/java/picard/sam/markduplicates/MarkDuplicates.java
             //line 1039
 
-            if ( best->indexAfterSort > node->read->indexAfterSort) {
+            size_t bestIndex = best->indexAfterSort < best->mateIndexAfterSort
+                                   ? best->indexAfterSort : best->mateIndexAfterSort;
+            size_t readIndex = node->read->indexAfterSort < node->read->mateIndexAfterSort
+                                   ? node->read->indexAfterSort : node->read->mateIndexAfterSort;
+            if (bestIndex > readIndex) {
                 best = node->read;
                 continue;
             }            
@@ -2573,7 +2578,8 @@ char *markDuplicate (char *bufferReads,
     	// the discordant reads
     	size_t j;
     	size_t count_disc = 0;
-    	int totalDiscDuplicates = 0;
+    	unsigned long long totalDiscDuplicates = 0;
+        unsigned long long localMarkedDuplicates = 0, totalMarkedDuplicates = 0;
     	/*
     	 for (k = 0; k < readNum  ; k++)
         fprintf(stderr, "[MARKDUP] rank = %d ::: sam_reads_offset_source[%zu] = %zu \n", rank, k, sam_reads_offset_source[k]);
@@ -2593,6 +2599,9 @@ char *markDuplicate (char *bufferReads,
 		      	count_disc++;
 	     		}
         	}
+            else if (readArr[j]->d) {
+                localMarkedDuplicates++;
+            }
     	}
 
     	//fprintf(stderr, "[MARKDUP] rank %d ::: SEARCH DISCORDANT IN = %f \n", rank, MPI_Wtime() - timeStamp);
@@ -2600,10 +2609,11 @@ char *markDuplicate (char *bufferReads,
     	MPI_Barrier(comm);
     	 md_log_info("Finish marking discordant duplicates in %f seconds\n",  MPI_Wtime() - timeStamp);
 
-    	MPI_Reduce(&count_disc, &totalDiscDuplicates, 1, MPI_INT, MPI_SUM, 0, comm);
-    	MPI_Reduce(&localDuplicates, &totalDuplicates, 1, MPI_INT, MPI_SUM, 0, comm);
+        unsigned long long localDiscDuplicates = count_disc;
+    	MPI_Reduce(&localDiscDuplicates, &totalDiscDuplicates, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, comm);
+    	MPI_Reduce(&localMarkedDuplicates, &totalMarkedDuplicates, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, comm);
     	MPI_Reduce(&localOpticalDuplicates, &totalOpticalDuplicates, 1, MPI_INT, MPI_SUM, 0, comm);
-    	md_log_info("Found %d duplicates ::: %d discordants duplicates ::: %d optical duplicates \n", totalDuplicates, totalDiscDuplicates, totalOpticalDuplicates);
+    	md_log_info("Found %llu duplicates ::: %llu discordants duplicates ::: %d optical duplicates \n", totalMarkedDuplicates, totalDiscDuplicates, totalOpticalDuplicates);
 
     	md_log_debug("Start to write marked buffer...\n");
     	timeStamp = MPI_Wtime();
