@@ -45,6 +45,25 @@
 #include "createLBList.h"
 #include "log.h"
 
+/* Header compression is independent of the size of the read buffer. */
+static void append_compressed_header(uint8_t **buffer, int *used,
+                                     const void *block, int length) {
+    if (length <= 0 || *used > INT_MAX - length) {
+        fprintf(stderr, "Compressed SAM header exceeds supported size or compression failed\n");
+        MPI_Abort(MPI_COMM_WORLD, 1);
+        abort();
+    }
+    uint8_t *expanded = realloc(*buffer, (size_t)*used + (size_t)length);
+    if (!expanded) {
+        fprintf(stderr, "Unable to allocate compressed SAM header\n");
+        MPI_Abort(MPI_COMM_WORLD, 1);
+        abort();
+    }
+    *buffer = expanded;
+    memcpy(*buffer + *used, block, (size_t)length);
+    *used += length;
+}
+
 
 size_t init_offset_and_size_free_chr(size_t *offset, int *size, Read *data_chr, int local_readNum) {
     size_t dataSize = 0;
@@ -1645,7 +1664,6 @@ void writeSam(
         	input = (void *)header;
         	block_length = fp_header->uncompressed_block_size;
         	bytes_written = 0;
-        	compressed_header =  malloc(strlen(char_buff_uncompressed_with_duplicates) * sizeof(uint8_t));
 
         	while (bytes_written < length) {
             		int copy_length = bgzf_min(block_length - fp_header->block_offset, length - bytes_written);
@@ -1666,8 +1684,8 @@ void writeSam(
 
                 	// count = fwrite(fp->compressed_block, 1, block_length, fp->file);
                 	// we replace the fwrite with a memcopy
-                	memcpy(compressed_header + compressed_size_header, fp_header->compressed_block, block_length);
-                	compressed_size_header += block_length;
+                	append_compressed_header(&compressed_header, &compressed_size_header,
+                	                         fp_header->compressed_block, block_length);
                 	fp_header->block_address += block_length;
             		}
 
@@ -2755,7 +2773,6 @@ size_t * writeSam_discordant(
         	input = (void *)header;
         	block_length = fp_header->uncompressed_block_size;
         	bytes_written = 0;
-        	compressed_header =  malloc(strlen(char_buff_uncompressed_with_duplicates) * sizeof(uint8_t));
 
         	while (bytes_written < length) {
             		int copy_length = bgzf_min(block_length - fp_header->block_offset, length - bytes_written);
@@ -2776,8 +2793,8 @@ size_t * writeSam_discordant(
 
                 		// count = fwrite(fp->compressed_block, 1, block_length, fp->file);
                 		// we replace the fwrite with a memcopy
-                		memcpy(compressed_header + compressed_size_header, fp_header->compressed_block, block_length);
-                		compressed_size_header += block_length;
+                		append_compressed_header(&compressed_header, &compressed_size_header,
+                		                         fp_header->compressed_block, block_length);
                 		fp_header->block_address += block_length;
             		}
 
@@ -5227,7 +5244,6 @@ void writeSam_any_dim(
             input = (void *)header;
             block_length = fp_header->uncompressed_block_size;
             bytes_written = 0;
-            compressed_header =  malloc(strlen(char_buff_uncompressed_with_duplicates) * sizeof(uint8_t));
 
 
             while (bytes_written < length) {
@@ -5249,8 +5265,8 @@ void writeSam_any_dim(
 
                     // count = fwrite(fp->compressed_block, 1, block_length, fp->file);
                     // we replace the fwrite with a memcopy
-                    memcpy(compressed_header + compressed_size_header, fp_header->compressed_block, block_length);
-                    compressed_size_header += block_length;
+                    append_compressed_header(&compressed_header, &compressed_size_header,
+                                             fp_header->compressed_block, block_length);
                     fp_header->block_address += block_length;
                 }
 
@@ -7331,7 +7347,6 @@ size_t *writeSam_any_dim_discordant(
             input = (void *)header;
             block_length = fp_header->uncompressed_block_size;
             bytes_written = 0;
-            compressed_header =  malloc(strlen(char_buff_uncompressed_with_duplicates) * sizeof(uint8_t));
 
 
             while (bytes_written < length) {
@@ -7353,8 +7368,8 @@ size_t *writeSam_any_dim_discordant(
 
                     // count = fwrite(fp->compressed_block, 1, block_length, fp->file);
                     // we replace the fwrite with a memcopy
-                    memcpy(compressed_header + compressed_size_header, fp_header->compressed_block, block_length);
-                    compressed_size_header += block_length;
+                    append_compressed_header(&compressed_header, &compressed_size_header,
+                                             fp_header->compressed_block, block_length);
                     fp_header->block_address += block_length;
                 }
 
@@ -7550,5 +7565,4 @@ size_t *writeSam_any_dim_discordant(
 
 
 }
-
 

@@ -46,11 +46,12 @@ int compareRead(readInfo *read1, readInfo *read2, const int isFragment) {
     //md_log_trace("Start to Compare %s <-> %s\n", read1->Qname, read2->Qname);
 
     /* 1 : compare read library */
-    int compareDifference = read1->readLb - read2->readLb;
+    int compareDifference = (read1->readLb > read2->readLb) - (read1->readLb < read2->readLb);
 
     /* 2 : compare read chromosome */
     if (compareDifference == 0) {
-        compareDifference = read1->readChromosome - read2->readChromosome;
+        compareDifference = (read1->readChromosome > read2->readChromosome) -
+                            (read1->readChromosome < read2->readChromosome);
 
     } else {
         goto endCompare;
@@ -58,7 +59,8 @@ int compareRead(readInfo *read1, readInfo *read2, const int isFragment) {
 
     /* 3 : compare read unclipped coordinate */
     if (compareDifference == 0) {
-        compareDifference = read1->unclippedCoordPos - read2->unclippedCoordPos;
+        compareDifference = (read1->unclippedCoordPos > read2->unclippedCoordPos) -
+                            (read1->unclippedCoordPos < read2->unclippedCoordPos);
 
     } else {
         goto endCompare;
@@ -85,7 +87,8 @@ int compareRead(readInfo *read1, readInfo *read2, const int isFragment) {
 
     /* 4 : compare read orientation */
     if (compareDifference == 0) {
-        compareDifference = read1orientation - read2orientation;
+        compareDifference = (read1orientation > read2orientation) -
+                            (read1orientation < read2orientation);
 
     } else {
         goto endCompare;
@@ -95,7 +98,8 @@ int compareRead(readInfo *read1, readInfo *read2, const int isFragment) {
 
     /* 5 : compare mate chromosome */
     if (compareDifference == 0) {
-        compareDifference = read1->mateChromosome - read2->mateChromosome;
+        compareDifference = (read1->mateChromosome > read2->mateChromosome) -
+                            (read1->mateChromosome < read2->mateChromosome);
 
     } else {
         goto endCompare;
@@ -105,7 +109,8 @@ int compareRead(readInfo *read1, readInfo *read2, const int isFragment) {
      *     note that in this stage, coordMatePos is unclipped
      * */
     if (compareDifference == 0) {
-        compareDifference = read1->coordMatePos - read2->coordMatePos;
+        compareDifference = (read1->coordMatePos > read2->coordMatePos) -
+                            (read1->coordMatePos < read2->coordMatePos);
 
     } else {
         goto endCompare;
@@ -113,7 +118,8 @@ int compareRead(readInfo *read1, readInfo *read2, const int isFragment) {
 
     /* 7 : compare read index in (sorted) file */
     if (compareDifference == 0) {
-        compareDifference = read1->indexAfterSort - read2->indexAfterSort;
+        compareDifference = (read1->indexAfterSort > read2->indexAfterSort) -
+                            (read1->indexAfterSort < read2->indexAfterSort);
 
     } else {
         goto endCompare;
@@ -123,7 +129,8 @@ int compareRead(readInfo *read1, readInfo *read2, const int isFragment) {
 
     /* 8 : compare mate index in (sorted) file */
     if (compareDifference == 0) {
-        compareDifference = read1->mateIndexAfterSort - read2->mateIndexAfterSort;
+        compareDifference = (read1->mateIndexAfterSort > read2->mateIndexAfterSort) -
+                            (read1->mateIndexAfterSort < read2->mateIndexAfterSort);
 
     } else {
         goto endCompare;

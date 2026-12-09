@@ -2,6 +2,8 @@
 #include <stddef.h>
 #include <setjmp.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <limits.h>
 #include <string.h>
 #include <cmocka.h>
 
@@ -192,6 +194,21 @@ static void llistSize_DeleteRead(void **state) {
     assert_int_equal(list->size, 0);
 }
 
+static void compare_wide_values(void **state) {
+    (void) state;
+    readInfo a = {0}, b = {0};
+    a.readLb = INT_MIN; b.readLb = INT_MAX;
+    assert_true(compareRead(&a, &b, 0) < 0);
+    b = a; a.unclippedCoordPos = SIZE_MAX;
+    assert_true(compareRead(&a, &b, 0) > 0);
+    b = a; a.coordMatePos = SIZE_MAX;
+    assert_true(compareRead(&a, &b, 0) > 0);
+    b = a; a.indexAfterSort = SIZE_MAX;
+    assert_true(compareRead(&a, &b, 0) > 0);
+    b = a; a.mateIndexAfterSort = SIZE_MAX;
+    assert_true(compareRead(&a, &b, 0) > 0);
+    assert_true(compareRead(&b, &a, 0) < 0);
+}
 
 
 int main(void) {
@@ -204,6 +221,7 @@ int main(void) {
         cmocka_unit_test_setup_teardown(llistPtr_InsertRead, llist_setup, llist_teardown),
         cmocka_unit_test_setup_teardown(llistPtr_AppendRead, llist_setup, llist_teardown),
         cmocka_unit_test_setup_teardown(llistPtr_DeleteRead, llist_setup, llist_teardown),
+        cmocka_unit_test(compare_wide_values),
     };
 
     int failures = cmocka_run_group_tests(llistPtr, NULL, NULL);

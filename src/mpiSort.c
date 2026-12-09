@@ -2195,8 +2195,13 @@ int main (int argc, char *argv[]) {
             MPI_Bcast(total_disc_duplicates, 1, MPI_LONG_LONG_INT, chosen_rank, MPI_COMM_WORLD);
             if (local_color != 0)
                 all_disc_duplicate_offset_source = calloc(*total_disc_duplicates, sizeof(size_t));
-            MPI_Bcast(all_disc_duplicate_offset_source, *total_disc_duplicates,
-                      MPI_LONG_LONG_INT, chosen_rank, MPI_COMM_WORLD);
+            for (size_t offset = 0; offset < *total_disc_duplicates; ) {
+                size_t remaining = *total_disc_duplicates - offset;
+                int count = remaining > INT_MAX ? INT_MAX : (int)remaining;
+                MPI_Bcast(all_disc_duplicate_offset_source + offset, count,
+                          MPI_LONG_LONG_INT, chosen_rank, MPI_COMM_WORLD);
+                offset += (size_t)count;
+            }
             for (j = 0; j < *total_disc_duplicates; j++)
                 Insert(&sl, all_disc_duplicate_offset_source[j]);
         }
