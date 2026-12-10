@@ -146,14 +146,15 @@ int main (int argc, char *argv[]) {
     // variable for discordants
     //size_t total_reads_discordant = 0;
     
-    size_t *local_disc_duplicate_offset_source = malloc(1*sizeof(size_t));
+    size_t *local_disc_duplicate_offset_source = NULL;
     //total_disc_duplicate_offset_source = malloc(1*sizeof(size_t *));  //will hold the offset in the unsorted sam of the discordants reads
     
     size_t *all_disc_duplicate_offset_source =  NULL; //malloc(sizeof(size_t)); 
     
     size_t *total_disc_duplicates = calloc(1, sizeof(size_t));      
     //size_t *total_duplicate_number = calloc(1, sizeof(size_t));
-    size_t *local_disc_duplicate_number = calloc(1, sizeof(size_t));
+    size_t local_disc_duplicate_count = 0;
+    size_t *local_disc_duplicate_number = &local_disc_duplicate_count;
     
     size_t discordantSize = 0;
 
@@ -2014,7 +2015,6 @@ int main (int argc, char *argv[]) {
                     free(tmp_vec);
                     free(tmp_vec2);
                     free(local_disc_duplicate_offset_source);
-                    free(local_disc_duplicate_number);
 
                 }
                 else{
@@ -2164,7 +2164,6 @@ int main (int argc, char *argv[]) {
                     free(tmp_vec);
                     free(tmp_vec2);
                     free(local_disc_duplicate_offset_source);
-                    free(local_disc_duplicate_number);
 
                 }
                 else {

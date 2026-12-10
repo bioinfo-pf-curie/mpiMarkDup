@@ -1358,8 +1358,6 @@ void writeSam(
         		sam_reads_offsets_source_sorted[k] = sam_reads_offsets_source[new_offset_dest_index_phase3[k]];
     		}
 
-    		free(data_offsets_to_sort);
-    		free(sam_reads_offsets_source);
 
     		char_buff_uncompressed = malloc(size_t_buffer_uncompressed * sizeof(char) + 1);
     		char_buff_uncompressed[size_t_buffer_uncompressed] = 0;
@@ -1374,8 +1372,10 @@ void writeSam(
 
         	q1 = 0;
     		}
-	}
+ 	}
 
+    free(data_offsets_to_sort);
+    free(sam_reads_offsets_source);
     free(new_offset_dest_index_phase3);
     free(data_reads_to_sort);
    
@@ -1392,6 +1392,8 @@ void writeSam(
                                                             sam_reads_offsets_source_sorted, 
 							    list);
     memory_profile("writer.after_mark");
+    if (previous_local_readNum == 0)
+        free(sam_reads_offsets_source_sorted);
     
 
     
@@ -1693,21 +1695,14 @@ void writeSam(
     	MPI_File_close(&out);
     	free(path);
 
-    	for (m2 = 0; m2 < num_proc; m2++) {
-        	if (data2[m2]) {
-            		free(data2[m2]);
-        	}
-    	}
-
-    	if (data2) {
-        	free(data2);
-    	}
-
     	free(offsets_sorted);
-    	free(data_size_to_sort);
     	free(y);
     	free(y2);
     }
+    for (m2 = 0; m2 < num_proc; m2++)
+        free(data2[m2]);
+    free(data2);
+    free(data_size_to_sort);
     MPI_Comm_free(&newcomm);
    
 }
@@ -2443,8 +2438,6 @@ size_t * writeSam_discordant(
         		size_t_buffer_uncompressed += data_size_to_sort[new_offset_dest_index_phase3[k]];
     		}
 
-    		free(buff_reads_offsets_source);
-    		free(data_offsets_to_sort);
     		char_buff_uncompressed = malloc(size_t_buffer_uncompressed * sizeof(char) + 1);
     		char_buff_uncompressed[size_t_buffer_uncompressed] = 0;
     		char *p1 = char_buff_uncompressed;
@@ -2459,6 +2452,8 @@ size_t * writeSam_discordant(
         		q1 = 0;
     		}
     	}
+    free(buff_reads_offsets_source);
+    free(data_offsets_to_sort);
     free(new_offset_dest_index_phase3);
     free(data_reads_to_sort);
 
@@ -2773,23 +2768,16 @@ size_t * writeSam_discordant(
     	MPI_File_close(&out);
     	free(path);
 
-    	for (m2 = 0; m2 < num_proc; m2++) {
-        	if (data2[m2]) {
-            		free(data2[m2]);
-        	}
-    	}
-
-    	if (data2) {
-        	free(data2);
-    	}
-
     	free(offsets_sorted);
-    	free(data_size_to_sort);
     	free(y);
     	free(y2);
         
     }
 
+    for (m2 = 0; m2 < num_proc; m2++)
+        free(data2[m2]);
+    free(data2);
+    free(data_size_to_sort);
     MPI_Comm_free(&newcomm);
     return disc_dup_offset_source;
 }
@@ -5226,11 +5214,14 @@ void writeSam_any_dim(
     } // end if  if (local_color == 0)
     else{
 
-        //we free vector comming from bruck
-        //but normaly empty
-        if (data_offsets != NULL) {
-            free(data_offsets);
+        // Even empty Bruck slots may own allocated buffers.
+        for (m = 0; m < num_proc; m++) {
+            free(data_offsets[m]);
+            free(data_offsets_source[m]);
         }
+        free(data_offsets);
+        free(data_offsets_source);
+        free(number_of_reads_by_procs);
 
         for (m = 0; m < num_proc; m++) {
             if (data2[m]) {
@@ -7296,11 +7287,14 @@ size_t *writeSam_any_dim_discordant(
     } // end if  if (local_color == 0)
     else{
 
-        //we free vector comming from bruck
-        //but normaly empty
-        if (data_offsets != NULL) {
-            free(data_offsets);
+        // Even empty Bruck slots may own allocated buffers.
+        for (m = 0; m < num_proc; m++) {
+            free(data_offsets[m]);
+            free(data_offsets_source[m]);
         }
+        free(data_offsets);
+        free(data_offsets_source);
+        free(number_of_reads_by_procs);
 
         for (m = 0; m < num_proc; m++) {
             if (data2[m]) {
