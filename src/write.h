@@ -39,6 +39,8 @@
 #include "qksort.h"
 #include "writeUtils.h"
 #include "parallelBitonicSort.h"
+
+void set_local_input_length(size_t length);
 /*
 typedef struct skip_node_t {
 	int key, level; 

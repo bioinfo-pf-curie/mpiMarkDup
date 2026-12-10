@@ -524,6 +524,7 @@ int main (int argc, char *argv[]) {
 
     //fprintf(stderr, "%d (%.2lf)::::: *** FINISH PARSING FILE ***\n", rank, MPI_Wtime() - toc);
     memory_profile("input.parsed");
+    set_local_input_length(size_tmp);
     md_log_rank_debug(rank, "Finished to parsing file in %2lf \n", MPI_Wtime() - toc);
 
     if (local_data_tmp) {

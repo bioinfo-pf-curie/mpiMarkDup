@@ -150,12 +150,18 @@ static void distribute_read_bytes(const char *packed, size_t packed_size,
 }
 
 /* Copy directly from the rank's input partition into Bruck destination slots. */
+static size_t input_length;
+
+void set_local_input_length(size_t length) {
+    input_length = length;
+}
+
 static void distribute_read_offsets(const char *data, size_t start_offset,
                                     size_t read_count, const size_t *offsets,
                                     const int *destinations, const int *lengths,
                                     char **buffers, int rank, int num_proc,
                                     MPI_Comm comm) {
-    size_t input_size = strlen(data);
+    size_t input_size = input_length;
     char **next = malloc((size_t)num_proc * sizeof(*next));
     if (!next) MPI_Abort(comm, MPI_ERR_NO_MEM);
     for (int i = 0; i < num_proc; i++)
@@ -1090,7 +1096,7 @@ void writeSam(
 
     for(k = 1; k < previous_local_readNum; k++)
     {
-        assert((new_local_offset_source_sorted_bruck2[k] - start_offset_in_file) <= strlen(data));
+        assert((new_local_offset_source_sorted_bruck2[k] - start_offset_in_file) <= input_length);
         assert(new_local_offset_source_sorted_bruck2[k-1]    <= new_local_offset_source_sorted_bruck2[k]);
         assert(new_local_offset_source_sorted_bruck2[k]      != 0);
         assert(new_local_reads_dest_rank_sorted_bruck2[k]    < dimensions);
@@ -2139,7 +2145,7 @@ size_t * writeSam_discordant(
 
     for(k = 1; k < previous_local_readNum; k++)
     {
-        assert((new_local_offset_source_sorted_bruck2[k] - start_offset_in_file) <= strlen(data));
+        assert((new_local_offset_source_sorted_bruck2[k] - start_offset_in_file) <= input_length);
         assert(new_local_offset_source_sorted_bruck2[k-1]    <= new_local_offset_source_sorted_bruck2[k]);
         assert(new_local_offset_source_sorted_bruck2[k]      != 0);
         assert(new_local_reads_dest_rank_sorted_bruck2[k]    < dimensions);
