@@ -149,6 +149,33 @@ static void distribute_read_bytes(const char *packed, size_t packed_size,
     free(next);
 }
 
+/* Copy directly from the rank's input partition into Bruck destination slots. */
+static void distribute_read_offsets(const char *data, size_t start_offset,
+                                    size_t read_count, const size_t *offsets,
+                                    const int *destinations, const int *lengths,
+                                    char **buffers, int rank, int num_proc,
+                                    MPI_Comm comm) {
+    size_t input_size = strlen(data);
+    char **next = malloc((size_t)num_proc * sizeof(*next));
+    if (!next) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    for (int i = 0; i < num_proc; i++)
+        next[(rank + i) % num_proc] = buffers[(rank - i + num_proc) % num_proc];
+    for (size_t i = 0; i < read_count; i++) {
+        int destination = destinations[i];
+        if (destination < 0 || destination >= num_proc || lengths[i] < 0 ||
+            offsets[i] < start_offset || offsets[i] - start_offset > input_size ||
+            (size_t)lengths[i] > input_size - (offsets[i] - start_offset)) {
+            fprintf(stderr, "Invalid source read data or destination\n");
+            MPI_Abort(comm, MPI_ERR_COUNT);
+            abort();
+        }
+        size_t length = (size_t)lengths[i];
+        memcpy(next[destination], data + offsets[i] - start_offset, length);
+        next[destination] += length;
+    }
+    free(next);
+}
+
 /* One Bruck round: exchange the selected slots in rank-relative order.
  * The per-slot receive buffers are distinct from the send buffers until the
  * round is complete, so outgoing data cannot be overwritten prematurely. */
@@ -1094,37 +1121,7 @@ void writeSam(
      *
      */
 
-    size_t new_data_sz = 0;
-    char *data_pack;
-    
-    //we compute the size of data_pack
-    for (k = 0; k < previous_local_readNum; k++) {
-        new_data_sz += new_local_reads_sizes_sorted_bruck2[k];
-    }
-
-    data_pack = malloc(new_data_sz + 1);
-    data_pack[new_data_sz] = 0;
-
-    char *q = data;
-    char *p = data_pack;
-    size_t offset_in_data = 0;
-    int pos = 0;
-
     MPI_Barrier(split_comm);
-
-    //we copy elements from data in data_pack
-    for (k = 0; k < (previous_local_readNum); k++) {
-        pos = 0;
-        offset_in_data = new_local_offset_source_sorted_bruck2[k] - start_offset_in_file;
-        q = data + offset_in_data;
-
-        while (*q && (pos < new_local_reads_sizes_sorted_bruck2[k])) {
-            *p = *q;
-            q++;
-            p++;
-            pos++;
-        }
-    }
 
     
     /*
@@ -1162,11 +1159,10 @@ void writeSam(
         data2[m2][buffs_by_procs[m2]] = 0;
     }
 
-    distribute_read_bytes(data_pack, new_data_sz, previous_local_readNum,
-                          new_local_reads_dest_rank_sorted_bruck2,
-                          new_local_reads_sizes_sorted_bruck2, data2, rank, num_proc, split_comm);
-
-    free(data_pack);
+    distribute_read_offsets(data, start_offset_in_file, previous_local_readNum,
+                            new_local_offset_source_sorted_bruck2,
+                            new_local_reads_dest_rank_sorted_bruck2,
+                            new_local_reads_sizes_sorted_bruck2, data2, rank, num_proc, split_comm);
     //if (rank == master_job_phase_2) {
     //    fprintf(stderr, "Rank %d :::::[WRITE][DATA PACK] Time =  %f seconds\n", rank, MPI_Wtime() - time_count);
     //}
@@ -1378,6 +1374,9 @@ void writeSam(
     free(sam_reads_offsets_source);
     free(new_offset_dest_index_phase3);
     free(data_reads_to_sort);
+    for (m2 = 0; m2 < num_proc; m2++)
+        free(data2[m2]);
+    free(data2);
    
     char *char_buff_uncompressed_with_duplicates = NULL;
     // sam_reads_offsets_source_sorted is freed in markduplicate
@@ -1699,9 +1698,6 @@ void writeSam(
     	free(y);
     	free(y2);
     }
-    for (m2 = 0; m2 < num_proc; m2++)
-        free(data2[m2]);
-    free(data2);
     free(data_size_to_sort);
     MPI_Comm_free(&newcomm);
    
@@ -2456,6 +2452,9 @@ size_t * writeSam_discordant(
     free(data_offsets_to_sort);
     free(new_offset_dest_index_phase3);
     free(data_reads_to_sort);
+    for (m2 = 0; m2 < num_proc; m2++)
+        free(data2[m2]);
+    free(data2);
 
 
     //fprintf(stderr, "rank %d :::::[MPISORT]  char_buff_uncompressed = %s  \n", rank, char_buff_uncompressed);
@@ -2774,9 +2773,6 @@ size_t * writeSam_discordant(
         
     }
 
-    for (m2 = 0; m2 < num_proc; m2++)
-        free(data2[m2]);
-    free(data2);
     free(data_size_to_sort);
     MPI_Comm_free(&newcomm);
     return disc_dup_offset_source;
@@ -4903,6 +4899,9 @@ void writeSam_any_dim(
         free(new_offset_dest_index_phase3);
         free(data_offsets_source);
         free(data_reads_to_sort);
+        for (m = 0; m < num_proc; m++)
+            free(data2[m]);
+        free(data2);
 
         char *char_buff_uncompressed_with_duplicates = NULL;
        // buff_reads_offsets_source_sorted is freed in markDuplicate
@@ -5194,16 +5193,6 @@ void writeSam_any_dim(
 
         MPI_File_close(&out);
         free(path);
-
-        for (m = 0; m < num_proc; m++) {
-            if (data2[m]) {
-                free(data2[m]);
-            }
-        }
-
-        if (data2) {
-            free(data2);
-        }
 
         
         free(y);
@@ -6979,6 +6968,9 @@ size_t *writeSam_any_dim_discordant(
 
         free(new_offset_dest_index_phase3);
         free(data_reads_to_sort);
+        for (m = 0; m < num_proc; m++)
+            free(data2[m]);
+        free(data2);
         char *char_buff_uncompressed_with_duplicates = NULL;
       
         // buff_reads_offsets_source_sorted is freed in markDuplicateDiscordant
@@ -7268,17 +7260,6 @@ size_t *writeSam_any_dim_discordant(
         MPI_File_close(&out);
         free(path);
 
-        for (m = 0; m < num_proc; m++) {
-            if (data2[m]) {
-                free(data2[m]);
-            }
-        }
-
-        if (data2) {
-            free(data2);
-        }
-
-        
         free(y);
         free(y2);
         free(offsets_sorted);
