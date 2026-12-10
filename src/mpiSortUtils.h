@@ -46,18 +46,11 @@ typedef struct Read Read;
 
 struct Read
 {
-        /*
-         * task: REMOVE STRING
-         */
-        char* string;
         size_t coord;
-        size_t coord_mate;
         size_t offset_source_file;
         size_t offset;
-        char quality;
         struct Read* next;
-        struct Read* link;
-}; //attribute packed slows by x2 times
+};
 
 
 

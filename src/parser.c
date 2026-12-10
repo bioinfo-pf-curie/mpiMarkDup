@@ -212,7 +212,6 @@ int parser_paired(char *localData, size_t size2compute, int rank, size_t start_o
 
                                                 reads[chr]->next = malloc(sizeof(Read));
                                                 reads[chr]->next->coord = coord;
-                                                reads[chr]->next->quality = quality;
                                                 reads[chr]->next->offset_source_file=offset_read_in_source_file;
                                                 reads[chr]->next->offset = lineSize;
                                                 reads[chr] = reads[chr]->next;
@@ -226,7 +225,6 @@ int parser_paired(char *localData, size_t size2compute, int rank, size_t start_o
 						
 						reads[nbchr - 2]->next = malloc(sizeof(Read));
                 				reads[nbchr - 2]->next->coord = coord;
-                				reads[nbchr - 2]->next->quality = quality;
                 				reads[nbchr - 2]->next->offset_source_file = offset_read_in_source_file;
                 				reads[nbchr - 2]->next->offset = lineSize;
                 				reads[nbchr - 2] = reads[nbchr - 2]->next;
@@ -234,7 +232,6 @@ int parser_paired(char *localData, size_t size2compute, int rank, size_t start_o
 
                                                 reads[chr]->next = malloc(sizeof(Read));
                                                 reads[chr]->next->coord = coord;
-                                                reads[chr]->next->quality = quality;
                                                 reads[chr]->next->offset_source_file=offset_read_in_source_file;
                                                 reads[chr]->next->offset = lineSize;
 						reads[chr] = reads[chr]->next;
