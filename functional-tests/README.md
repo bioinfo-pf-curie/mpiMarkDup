@@ -6,6 +6,7 @@ Python tests create their inputs and outputs in a temporary directory:
 ```sh
 python3 functional-tests/test_sort_stability.py
 python3 functional-tests/test_discordant.py
+python3 functional-tests/test_optical_distance.py
 python3 functional-tests/test_picard.py
 python3 functional-tests/test_memory_profile.py
 python3 functional-tests/test_mpi_io_config.py
@@ -16,6 +17,12 @@ mpicc -std=gnu99 -DMPIMARKDUP_MPI_MAX_CHUNK=3 -ffunction-sections -fdata-section
   -Wl,--gc-sections -lz -lm -o /tmp/test_bruck
 mpirun -n 5 /tmp/test_bruck
 ```
+
+Run `python3 functional-tests/test_discordant.py --valgrind` to check the
+four-rank coordinate-boundary case for invalid memory accesses. The final
+coordinate ties span ranks in both the regular and discordant writers. The
+test checks that empty writer ranks are exercised, every input alignment
+appears once in each expected output, and duplicate flags match one rank.
 
 `test_picard.py` also requires `samtools` and the Picard command-line wrapper.
 Set `MPIMARKDUP`, `MPIRUN`, `SAMTOOLS`, or `PICARD` to executable paths if
@@ -40,8 +47,17 @@ so some ranks receive no reads.
 
 The MPI transfer test forces a three-element chunk size to exercise multiple
 messages, equal-size exchanges, all-gather, and zero-length transfers without
-allocating large arrays. The pipeline can also be built with
-`-DMPIMARKDUP_MPI_MAX_CHUNK=3` to exercise chunking in functional tests.
+allocating large arrays. To check chunking end to end, keep the default
+binary and build a second copy from the same source in a fresh build tree
+with `./configure CC=mpicc CPPFLAGS=-DMPIMARKDUP_MPI_MAX_CHUNK=3 && make`.
+Then run:
+
+```sh
+python3 functional-tests/test_forced_chunking.py /path/to/chunked/src/mpiMarkDup --default /path/to/default/src/mpiMarkDup
+```
+
+This compares all decompressed SAM outputs, including headers, optional tags,
+duplicate flags, and record order, for four fixtures at four and eight ranks.
 The Bruck test checks read strings, integer values, and offsets for uneven
 per-destination counts; run it with several rank counts, including non-powers
 of two.

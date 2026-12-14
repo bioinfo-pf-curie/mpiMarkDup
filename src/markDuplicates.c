@@ -35,6 +35,7 @@
 #include "markDuplicates.h"
 #include "createLBList.h"
 #include <malloc.h>
+#include <limits.h>
 #include <string.h>
 #include <math.h>
 
@@ -332,36 +333,30 @@ void fillUnclippedCoord(readInfo *read) {
  * @details read Qname should have the following format `identifier:lane:tile:x:y`.
  * @param[in, out] read a read
  * @return read physical location
- * @todo Here we just parse x and y field but it seems that lane and tile fields
- *       is also necessary.
  */
 
 coord computePhysicalLocation(readInfo *read) {
 
-    char *p = read->Qname + strlen(read->Qname) - 1;
-    // y
-    char *r = p;
-
-    while (isdigit(*p) && *p != ':') {
-        p--;
+    const char *name = read->Qname;
+    const char *end = name + strlen(name);
+    coord location = {0};
+    int *fields[] = {&location.y, &location.x};
+    for (size_t i = 0; i < 2; i++) {
+        const char *start = end;
+        while (start > name && isdigit((unsigned char)start[-1])) start--;
+        if (start == end || start == name || start[-1] != ':') return (coord){0};
+        for (const char *p = start; p < end; p++) {
+            int digit = *p - '0';
+            if (*fields[i] > (INT_MAX - digit) / 10) return (coord){0};
+            *fields[i] = *fields[i] * 10 + digit;
+        }
+        end = start - 1;
     }
-
-    char *y = strndup(p + 1, r - p);
-    // x
-    r = --p;
-
-    while (isdigit(*p) && *p != ':') {
-        p--;
-    }
-
-    char *x = strndup(p + 1, r - p);
-
-    read->physicalLocation.x = atoi(x);
-    read->physicalLocation.y = atoi(y);
-    coord physicalLocation = {.x = atoi(x), .y = atoi(y)};
-    free(x);
-    free(y);
-    return physicalLocation;
+    const char *tile = end;
+    while (tile > name && isdigit((unsigned char)tile[-1])) tile--;
+    if (tile != end && tile > name && tile[-1] == ':')
+        location.tilePrefixLength = end - name;
+    return location;
 }
 
 /**
@@ -739,7 +734,11 @@ int areComparableForDuplicates(readInfo *pair1, readInfo *pair2, const int isPai
  */
 
 inline int closeEnough(readInfo *lhs, readInfo *rhs) {
-    return lhs != rhs && lhs->readLb == rhs->readLb && abs(lhs->physicalLocation.x - rhs->physicalLocation.x) <= opticalDistance && abs(lhs->physicalLocation.y - rhs->physicalLocation.y) <= opticalDistance;
+    coord a = lhs->physicalLocation, b = rhs->physicalLocation;
+    return lhs != rhs && lhs->readLb == rhs->readLb &&
+           a.tilePrefixLength && a.tilePrefixLength == b.tilePrefixLength &&
+           memcmp(lhs->Qname, rhs->Qname, a.tilePrefixLength) == 0 &&
+           abs(a.x - b.x) <= opticalDistance && abs(a.y - b.y) <= opticalDistance;
 }
 
 /**
@@ -868,7 +867,9 @@ void markDuplicatePairs(llist_t *cluster, hashTable *htbl, int *totalDuplica, in
             }
 
             if (node->read->isOpticalDuplicate) {
-                (*totalOpticalDuplicate)++;
+                /* Both ranks classify a split pair. Count it where its first end lives. */
+                readInfo *first = (node->read->valueFlag & 64) ? node->read : mate;
+                if (!first->external) (*totalOpticalDuplicate)++;
             }
         }
     }
@@ -2500,6 +2501,7 @@ static size_t exchangeExternFrag(llist_t *fragList,
 
 		              if (matesByProc[i]->fingerprint == fragMateFingerprint) {
 
+                        matesByProc[i]->physicalLocation = node->read->physicalLocation;
                         buildReadEnds(matesByProc[i], node->read, readEndsList );    
 
                         insertReadInList(fragList, matesByProc[i]) ;

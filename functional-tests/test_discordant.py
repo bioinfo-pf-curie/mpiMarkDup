@@ -4,6 +4,7 @@
 Run after building: python3 functional-tests/test_discordant.py
 Set MPIRUN or MPIMARKDUP to override executable paths.
 """
+import argparse
 import collections
 import gzip
 import os
@@ -26,6 +27,10 @@ def load_records(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--valgrind", action="store_true",
+                        help="check the four-rank coordinate-boundary run for invalid memory accesses")
+    args = parser.parse_args()
     lines = (ROOT / "functional-tests/cluster/normalCase.sam").read_text().splitlines()
     header = [line for line in lines if line.startswith("@")]
     header.insert(2, "@SQ\tSN:chr2\tLN:249250622")
@@ -50,7 +55,7 @@ def main():
             discordant = [r.copy() for r in reads
                           if not split or int(r[0].split(":")[-2]) < 10030]
             ordinary = [r.copy() for r in reads
-                        if split and int(r[0].split(":")[-2]) >= 10030]
+                         if split and int(r[0].split(":")[-2]) >= 10030]
             for read in ordinary:
                 read[2], read[6] = "chr2", "="
                 read[1] = str(int(read[1]) | 2)
@@ -83,27 +88,46 @@ def main():
 
         # Compare exactly the same mixed input through the one-rank and
         # split-communicator paths, including which pair wins quality ties.
+        # The final discordant coordinate has 30 tied reads. chr1 has a
+        # single run of 30 tied reads. Both runs cross writer boundaries.
+        source = [r.split("\t") for r in (work / "input-4.sam").read_text().splitlines()
+                  if not r.startswith("@")]
+        expected = {
+            "discordant": [r for r in source if r[6] != "="],
+            "chr1": [r for r in source if r[2] == "chr1"],
+            "chr2": [r for r in source if r[2] == "chr2"],
+        }
         reference = None
         for ranks in (1, 2, 4, 8):
             output = work / f"compare-{ranks}"
             output.mkdir()
+            checker = []
+            if args.valgrind and ranks == 4:
+                checker = ["valgrind", "--quiet", "--leak-check=no",
+                           "--undef-value-errors=no", "--error-exitcode=99"]
             result = subprocess.run(
-                [mpirun, "-n", str(ranks), exe, str(work / "input-4.sam"),
+                [mpirun, "-n", str(ranks), *checker, exe, str(work / "input-4.sam"),
                  str(output), "-q", "0", "-v", "4"],
-                text=True, capture_output=True, check=True, timeout=60,
+                text=True, capture_output=True, timeout=120 if checker else 60,
             )
+            assert result.returncode == 0, result.stderr
+            log = result.stdout + result.stderr
             if ranks in (4, 8):
-                section = (result.stdout + result.stderr).split(
-                    "start to handle chromosome discordant", 1
-                )[1].split("start to handle chromosome chr", 1)[0]
                 expected_size = 3 if ranks == 4 else 6
-                assert re.search(rf"Split size\s*=\s*{expected_size}\b", section)
-                assert "[SORT_ANY_DIM]" in section
+                for name in ("discordant", "chr1"):
+                    section = log.split(f"start to handle chromosome {name} ...", 1)[1]
+                    section = section.split("start to handle chromosome ", 1)[0]
+                    assert re.search(rf"Split size\s*=\s*{expected_size}\b", section), name
+                    assert "[WRITE_ANY_DIM] we split the rank" in section, (
+                        f"{name}: no empty writer rank at the coordinate boundary"
+                    )
             outputs = {}
-            for name in ("discordant", "chr1", "chr2"):
-                outputs[name] = collections.Counter(
-                    tuple(read[:11]) for read in load_records(output / f"{name}.gz")
+            for name, input_reads in expected.items():
+                actual = load_records(output / f"{name}.gz")
+                assert collections.Counter(map(identity, actual)) == collections.Counter(map(identity, input_reads)), (
+                    f"{ranks} ranks: missing or extra records in {name}"
                 )
+                outputs[name] = collections.Counter(tuple(read[:11]) for read in actual)
             if reference is None:
                 reference = outputs
             else:

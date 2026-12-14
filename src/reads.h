@@ -26,6 +26,7 @@
 typedef struct {
     int x;
     int y;
+    size_t tilePrefixLength; /* QNAME through the tile; zero if unparseable */
 } coord;
 /*
 typedef enum {

@@ -654,6 +654,7 @@ size_t exchangeExternFragDiscordant(llist_t *fragList, llist_t *readEndsList,
 
 		              if (matesByProc[i]->fingerprint == fragMateFingerprint) {
 
+                        matesByProc[i]->physicalLocation = node->read->physicalLocation;
                         buildReadEndsDiscordant(matesByProc[i], node->read, readEndsList, 1);
                         insertReadInList(fragList, matesByProc[i]) ;
                         matesByProc[i]->Qname = strdup(node->read->Qname);
