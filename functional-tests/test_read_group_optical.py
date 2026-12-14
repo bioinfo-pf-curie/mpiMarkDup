@@ -18,29 +18,40 @@ def main():
     failures = []
     with tempfile.TemporaryDirectory(prefix="mpimarkdup-rg-") as directory:
         work = Path(directory)
-        for label, rg, library, expected_pairs, expected_optical in (
-            ("same-group", "ID1", "LB1", 1, 1),
-            ("different-group-same-library", "ID2", "LB1", 1, 0),
-            ("different-libraries", "ID2", "LB2", 0, 0),
+        for label, rg, library, umi, dx, expected_pairs, expected_optical in (
+            ("same-group", "ID1", "LB1", None, 9, 1, 1),
+            ("different-group-same-library", "ID2", "LB1", None, 9, 1, 0),
+            ("different-libraries", "ID2", "LB2", None, 9, 0, 0),
+            ("umi-at-boundary", "ID1", "LB1", "AAAA", 10, 1, 1),
+            ("umi-outside-boundary", "ID1", "LB1", "AAAA", 11, 1, 0),
+            ("different-umi", "ID1", "LB1", "AAAT", 10, 0, 0),
+            ("umi-across-groups", "ID2", "LB1", "AAAA", 10, 1, 0),
+            ("different-umi-across-groups", "ID2", "LB1", "AAAT", 10, 0, 0),
+            ("umi-across-libraries", "ID2", "LB2", "AAAA", 10, 0, 0),
         ):
             sam = [line.replace("LB:LB1", f"LB:{library}") if line.startswith("@RG\tID:ID2\t") else line
                    for line in lines if line.startswith("@")]
             for template in (templates[0], templates[3]):
-                for x, quality, group, lb in ((100, "I", "ID1", "LB1"), (109, "C", rg, library)):
+                for x, quality, group, lb, barcode in (
+                    (100, "I", "ID1", "LB1", "AAAA"), (100 + dx, "C", rg, library, umi)
+                ):
                     read = template.copy()
                     read[0] = f"HSQ1003:85:C0G5BACXX:1:1104:{x}:200"
                     read[10] = quality * len(read[9])
                     read[11:] = [f"RG:Z:{group}" if tag.startswith("RG:Z:") else
                                  f"LB:Z:{lb}" if tag.startswith("LB:Z:") else tag for tag in read[11:]]
+                    if umi:
+                        read.append(f"RX:Z:{barcode}")
                     sam.append("\t".join(read))
             source = work / f"{label}.sam"
             source.write_text("\n".join(sam) + "\n")
-            pairs, optical, reference = picard_reference(source, 10)
+            pairs, optical, reference = picard_reference(source, 10, barcode_tag="RX" if umi else None)
             assert (pairs, optical) == (expected_pairs, expected_optical), (label, pairs, optical)
             for ranks in (1, 2, 4, 8):
                 output = work / f"{label}-{ranks}"
                 output.mkdir()
-                result = run([mpirun, "-n", str(ranks), exe, str(source), str(output), "-q", "0", "-d", "10"])
+                command = [mpirun, "-n", str(ranks), exe, str(source), str(output), "-q", "0", "-d", "10"]
+                result = run(command + (["-u", "RX"] if umi else []))
                 with gzip.open(output / "chr1.gz", "rt") as stream:
                     same_records = fields(stream) == reference
                 counts = re.findall(r"Found (\d+) duplicates ::: 0 discordants duplicates ::: (\d+) optical duplicates",

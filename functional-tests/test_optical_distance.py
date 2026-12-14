@@ -30,7 +30,7 @@ def cases():
         yield f"chain-{order}-disabled", pairs, 0, 0
 
 
-def picard_reference(source, distance):
+def picard_reference(source, distance, barcode_tag=None):
     samtools = os.environ.get("SAMTOOLS", "samtools")
     picard = os.environ.get("PICARD", "picard")
     sorted_bam = source.with_suffix(".sorted.bam")
@@ -39,7 +39,8 @@ def picard_reference(source, distance):
     run([samtools, "sort", "-o", str(sorted_bam), str(source)])
     option = f"OPTICAL_DUPLICATE_PIXEL_DISTANCE={distance}" if distance else "READ_NAME_REGEX=null"
     run([picard, "-Xmx512m", "MarkDuplicates", f"I={sorted_bam}", f"O={marked}",
-         f"M={metrics}", "VALIDATION_STRINGENCY=LENIENT", option])
+         f"M={metrics}", "VALIDATION_STRINGENCY=LENIENT", option]
+        + ([f"BARCODE_TAG={barcode_tag}"] if barcode_tag else []))
     with metrics.open() as stream:
         for line in stream:
             if line.startswith("LIBRARY\t"):
