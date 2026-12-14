@@ -6,6 +6,7 @@ Python tests create their inputs and outputs in a temporary directory:
 ```sh
 python3 functional-tests/test_sort_stability.py
 python3 functional-tests/test_discordant.py
+python3 functional-tests/test_umi.py
 python3 functional-tests/test_optical_distance.py
 python3 functional-tests/test_picard.py
 python3 functional-tests/test_memory_profile.py
@@ -25,6 +26,8 @@ test checks that empty writer ranks are exercised, every input alignment
 appears once in each expected output, and duplicate flags match one rank.
 
 `test_picard.py` also requires `samtools` and the Picard command-line wrapper.
+`python3 functional-tests/test_umi.py --picard` uses those tools to check
+coordinate-only and exact-UMI marking against Picard's `BARCODE_TAG` option.
 With the same tools installed, run `python3 functional-tests/test_optical_distance.py --picard`
 to check Picard's `READ_PAIR_OPTICAL_DUPLICATES` and the 11 mandatory SAM fields
 at 1, 2, 4, and 8 MPI ranks. Cases include distance and tile boundaries, a

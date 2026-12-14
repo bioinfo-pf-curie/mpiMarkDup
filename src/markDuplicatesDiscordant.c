@@ -70,6 +70,7 @@ extern int opticalDistance;
  */
 
 readInfo *buildReadEndsDiscordant(readInfo *read1, readInfo *read2, llist_t *readEndsList, int case_insert) {
+    checkMateUmis(read1, read2);
     //md_log_trace("read1=%s, read2=%s, read1->unclippedCoordPos=%zu, read1->coordMatePos=%zu, read2->unclippedCoordPos=%zu, read2->coordMatePos=%zu, read1->orientation=%d, read2->orientation=%d\n", read1->Qname, read2->Qname, read1->unclippedCoordPos, read1->coordMatePos, read2->unclippedCoordPos, read2->coordMatePos, read1->orientation, read2->orientation);
 
     
@@ -539,6 +540,7 @@ readInfo *readParsingDiscordant (char *sam_buff,
     assert(read->fingerprint);
 
     ReadGroupIds ids = lookupReadGroup(groups, q);
+    readUmi(read, q);
     read->readGroup = ids.group;
     read->readLb = ids.library;
 
@@ -580,6 +582,7 @@ size_t exchangeExternFragDiscordant(llist_t *fragList, llist_t *readEndsList,
     readInfo **matesByProc;
     //int totalrecv = exchangeAndFillMate(&matesByProc, mates, numberOfExternalMate, comm);
     size_t totalrecv = exchangeAndFillMate_with_Bruck_v2(&matesByProc, mates, numberOfExternalMate, comm);
+    if (umiTag) exchangeMateUmis(mates, numberOfExternalMate, matesByProc, totalrecv, comm);
     *receivedMates = matesByProc;
 
     md_log_rank_debug(rank, "[mpiMD][exchangeExternFragDiscordant] Received %zu mates, fragList size = %d\n", totalrecv, fragList->size);

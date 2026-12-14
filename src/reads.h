@@ -39,6 +39,7 @@ typedef struct readInfo {
 
     char *Qname;                            /**< read name, TODO:we don't need to store Qname, we just use it to compte physical location for optical duplicates */
     char *cigar;                            /**< cigar string, TODO:we don't need to store cigar, we just use it to compute unclipped coordinate */
+    char *umi;                              /**< exact molecular barcode, NULL in coordinate-only mode */
     
                                             /**< mate chromosome number */
                  
@@ -95,6 +96,7 @@ typedef struct {
     size_t unclippedCoordPos;
     size_t coordPos;
     size_t coordMatePos;
+    const char *umi; /* borrowed from the sending read */
     //orientation orientation;
 } mateInfo;
 
@@ -109,6 +111,10 @@ typedef struct {
 
 
 int freeRead(readInfo *read) ;
+extern const char *umiTag;
+void readUmi(readInfo *read, const char *optionalFields);
+void checkMateUmis(const readInfo *a, const readInfo *b);
+int compareUmis(const readInfo *a, const readInfo *b);
 void cloneRead(readInfo *read, readInfo *mate) ;
 void createMateType(MPI_Datatype *mate_type) ;
 void createCMType(MPI_Datatype *CMtype) ;

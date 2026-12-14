@@ -63,6 +63,7 @@
 #include "log.h"
 #include "mpiLargeTransfer.h"
 #include "memoryProfile.h"
+#include "reads.h"
 
 
 /*
@@ -179,7 +180,7 @@ int main (int argc, char *argv[]) {
 
     /* Check command line */
     /* Check command line */
-    while ((i = getopt(argc, argv, "c:hnpq:d:v:")) != -1) { //retourne le prochain caractère d'option dans argv qui concorde le caractère dans optstring
+    while ((i = getopt(argc, argv, "c:hnpq:d:u:v:")) != -1) {
         switch (i) {
             case 'c': /* Compression level */
                 compression_level = atoi(optarg); //convert stringArgument to an integer
@@ -200,6 +201,15 @@ int main (int argc, char *argv[]) {
 
             case 'd':
                 opticalDistance = atoi(optarg);
+                break;
+
+            case 'u':
+                if (strlen(optarg) != 2 || !isalpha((unsigned char)optarg[0]) ||
+                    !isalnum((unsigned char)optarg[1])) {
+                    fprintf(stderr, "-u requires a two-character SAM tag, for example RX\n");
+                    return 1;
+                }
+                umiTag = optarg;
                 break;
 
             case 'v':
@@ -2273,6 +2283,8 @@ static void usage(const char *prg) {
             "\t     threshold are ignored in the sorting results. Default is 0 (all reads are kept).\n"
             "\n\t-d INTEGER\n"
             "\t     is the optical distance for duplicates (default is 0).\n"
+            "\n\t-u TAG\n"
+            "\t     requires exact UMI matches from TAG:Z: (e.g. -u RX); off by default.\n"
             "\n\t-v INTEGER\n"
             "\t     is the level of verbosity\n"
             "\t     0 is OFF, 1 is ERROR, 2 is WARNING, 3 INFO (default), 4 is DEBUG, 5 TRACE\n"

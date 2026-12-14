@@ -83,6 +83,7 @@ char* flag2string(int flagValue);
 Interval* gatherIntervalByProc(Interval interval, MPI_Comm comm);
 Interval getIntervalFromBuffer(char *bufferReads, size_t readNum);
 size_t getMateRankReadSizeBeforeBruck(llist_t *list, mateInfo **mates) ;
+void exchangeMateUmis(const mateInfo *mates, size_t count, readInfo **received, size_t receivedCount, MPI_Comm comm);
 int getPosFromLine(char *samLine);
 char* getReadTagValue(char *token, const char *tag);
 

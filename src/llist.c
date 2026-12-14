@@ -47,6 +47,7 @@ int compareRead(readInfo *read1, readInfo *read2, const int isFragment) {
 
     /* 1 : compare read library */
     int compareDifference = (read1->readLb > read2->readLb) - (read1->readLb < read2->readLb);
+    if (compareDifference == 0) compareDifference = compareUmis(read1, read2);
 
     /* 2 : compare read chromosome */
     if (compareDifference == 0) {

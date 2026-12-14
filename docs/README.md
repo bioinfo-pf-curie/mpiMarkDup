@@ -5,6 +5,7 @@
 * [Usage](#usage)
     * [Input](#input)
     * [Options](#options)
+    * [UMI-aware duplicate marking](#umi-aware-duplicate-marking)
     * [Output](#output)
 * [Informatic resources](#informatic-resources)
     * [Memory](#memory)
@@ -62,6 +63,7 @@ A SAM file produced by an aligner (such as [BWA](https://github.com/lh3/bwa)) wi
 
 * `-q INTEGER` filters the reads according to their quality. Reads quality under the threshold are ignored in the sorting results. Default is 0 (all reads are kept).
 * `-d INTEGER` is the optical distance for duplicates.
+* `-u TAG` enables [UMI-aware duplicate marking](#umi-aware-duplicate-marking) using the specified two-character SAM tag. The default is to ignore UMIs.
 * `-v INTEGER` is the level of the verbose:
 
 	- 0 is `LOG_OFF`
@@ -70,6 +72,32 @@ A SAM file produced by an aligner (such as [BWA](https://github.com/lh3/bwa)) wi
 	- 3 is `LOG_INFO (default)`
 	- 4 is `LOG_DEBUG`
 	- 5 is `LOG_TRACE` 
+
+### UMI-aware duplicate marking
+
+A unique molecular identifier (UMI) labels a molecule before amplification.
+If two pairs have the same library and fragment endpoints but carry `RX:Z:AAAA`
+and `RX:Z:AAAT`, `-u RX` keeps them in separate duplicate groups. If both carry
+`RX:Z:AAAA`, the usual duplicate-scoring rules choose which pair to keep.
+Matching barcodes alone do not make reads at different endpoints duplicates.
+
+```sh
+mkdir -p marked
+mpirun -n 4 mpiMarkDup input.sam marked -u RX
+```
+
+Pass the **tag name**, not its value. Use `-u RX` for `RX:Z:AAAA`, or `-u UB`
+if your pipeline stores the barcode in `UB:Z:AAAA`. Every alignment considered
+for marking must carry a nonempty string (`Z`) value in that tag, and both
+mates must carry the same value. A missing, empty, wrong-type, or inconsistent
+mate tag stops the run. For untagged input, omit `-u`.
+
+Matching is exact and case-sensitive, including separators in dual UMIs:
+`AC-GT` and `GT-AC` are different. mpiMarkDup does not correct barcode
+sequencing errors or generate consensus reads. It preserves the input tags
+and uses the standard SAM duplicate flag (`0x400`) on marked alignments,
+including discordant pairs. Optical-distance checking (`-d`) can be used
+within UMI groups.
 
 ### Output
 
@@ -185,7 +213,7 @@ We don't recommend to use MPI with [NFS](https://en.wikipedia.org/wiki/Network_F
 
 Firstly, the program sorts the reads by genome position and extract discordant and unmapped (end and mate) reads with the same method described in [mpiSORT](https://github.com/bioinfo-pf-curie/mpiSORT).
 
-Secondly, the program marks the duplicated reads for each chromosome and discordant reads according to Picard Markduplicate method. The discordant and unmapped reds are not marked. To limit memory overhead, we build a distributed perfect hash table (see [perfectHash.c](../src/perfectHash.c) for details) for fragment list and end list. This way the memory usage is under the memory usage of [mpiSORT](https://github.com/bioinfo-pf-curie/mpiSORT).
+The program then marks duplicates for each chromosome, including discordant pairs. Unmapped reads are not marked. With `-u TAG`, exact barcode equality is an additional condition for marking. A distributed perfect hash table (see [perfectHash.c](../src/perfectHash.c)) supports mate lookup across ranks.
 
 Finally, each chromosome is marked and compressed with bgzf and written down in the output folder.
 

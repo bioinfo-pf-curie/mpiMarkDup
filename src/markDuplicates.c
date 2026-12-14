@@ -610,6 +610,7 @@ readInfo *readParsing (char *sam_buff,
     }
 
     ReadGroupIds ids = lookupReadGroup(groups, q);
+    readUmi(read, q);
     read->readGroup = ids.group;
     read->readLb = ids.library;
 
@@ -665,7 +666,7 @@ int markMateDuplicateFlag(hashTable *htbl, readInfo *read, int d) {
 int areComparableForDuplicates(readInfo *pair1, readInfo *pair2, const int isPaired) {
 
     int areComparable = 0;
-    areComparable = pair1->readLb == pair2->readLb;
+    areComparable = pair1->readLb == pair2->readLb && compareUmis(pair1, pair2) == 0;
 
     if (areComparable == 1) {
         areComparable = pair1->readChromosome == pair2->readChromosome && pair1->unclippedCoordPos == pair2->unclippedCoordPos;
@@ -1028,6 +1029,7 @@ size_t getMateRankReadSizeBeforeBruck(llist_t *list, mateInfo **mates) {
         if (read->check_with_bruck == 1) {
 
             (*mates)[k].fingerprint = read->fingerprint;
+            (*mates)[k].umi = read->umi;
             (*mates)[k].readLb = read->readLb;
             (*mates)[k].mateRank = read->mate_rank;
             (*mates)[k].phredScore = read->phred_score;
@@ -1046,6 +1048,55 @@ size_t getMateRankReadSizeBeforeBruck(llist_t *list, mateInfo **mates) {
     }
 
     return k;
+}
+
+/* Use the same slot rotation and within-destination order as the mate
+ * metadata exchange. Newlines delimit variable-length SAM Z values. */
+void exchangeMateUmis(const mateInfo *mates, size_t count, readInfo **received,
+                      size_t receivedCount, MPI_Comm comm) {
+    int rank, ranks;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &ranks);
+    char **slots = calloc(ranks, sizeof(*slots));
+    size_t *sizes = calloc(ranks, sizeof(*sizes));
+    if (!slots || !sizes) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    size_t next = 0;
+    for (int dest = 0; dest < ranks; dest++) {
+        int slot = (2LL * rank - dest + ranks) % ranks;
+        size_t first = next;
+        size_t bytes = 0;
+        while (next < count && mates[next].mateRank == dest) {
+            size_t length = strlen(mates[next++].umi) + 1;
+            if (length >= SIZE_MAX - bytes) MPI_Abort(comm, MPI_ERR_COUNT);
+            bytes += length;
+        }
+        sizes[slot] = bytes;
+        slots[slot] = malloc(bytes + 1);
+        if (!slots[slot]) MPI_Abort(comm, MPI_ERR_NO_MEM);
+        char *out = slots[slot];
+        for (size_t i = first; i < next; i++) {
+            size_t length = strlen(mates[i].umi);
+            memcpy(out, mates[i].umi, length);
+            out += length;
+            *out++ = '\n';
+        }
+        *out = '\0';
+    }
+    bruck_reads(comm, rank, ranks, sizes, slots);
+    size_t index = 0;
+    for (int slot = 0; slot < ranks; slot++) {
+        char *state;
+        for (char *umi = strtok_r(slots[slot], "\n", &state); umi; umi = strtok_r(NULL, "\n", &state)) {
+            if (index >= receivedCount) MPI_Abort(comm, MPI_ERR_COUNT);
+            received[index]->umi = strdup(umi);
+            if (!received[index]->umi) MPI_Abort(comm, MPI_ERR_NO_MEM);
+            index++;
+        }
+        free(slots[slot]);
+    }
+    if (index != receivedCount) MPI_Abort(comm, MPI_ERR_COUNT);
+    free(slots);
+    free(sizes);
 }
 
 
@@ -1683,6 +1734,7 @@ void insertReadInList(llist_t *l, readInfo *read) {
  */
 
 readInfo *buildReadEnds(readInfo *read1, readInfo *read2, llist_t *readEndsList) {
+    checkMateUmis(read1, read2);
     //md_log_trace("read1=%s, read2=%s, read1->unclippedCoordPos=%zu, read1->coordMatePos=%zu, read2->unclippedCoordPos=%zu, read2->coordMatePos=%zu, read1->orientation=%d, read2->orientation=%d\n", read1->Qname, read2->Qname, read1->unclippedCoordPos, read1->coordMatePos, read2->unclippedCoordPos, read2->coordMatePos, read1->orientation, read2->orientation);
  
 
@@ -2380,6 +2432,7 @@ static size_t exchangeExternFrag(llist_t *fragList,
     readInfo **matesByProc;
     //int totalrecv = exchangeAndFillMate(&matesByProc, mates, numberOfExternalMate, comm);
     size_t totalrecv = exchangeAndFillMate_with_Bruck(&matesByProc, mates, numberOfExternalMate, comm);
+    if (umiTag) exchangeMateUmis(mates, numberOfExternalMate, matesByProc, totalrecv, comm);
     *receivedMates = matesByProc;
     md_log_rank_debug(rank, "[mpiMD][exchangeExternFrag] Received %zu mates, fragList size = %d\n", totalrecv, fragList->size);
 
