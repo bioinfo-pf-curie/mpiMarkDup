@@ -146,14 +146,12 @@ int main (int argc, char *argv[]) {
     // variable for discordants
     //size_t total_reads_discordant = 0;
     
-    size_t *local_disc_duplicate_offset_source = malloc(1*sizeof(size_t));
     //total_disc_duplicate_offset_source = malloc(1*sizeof(size_t *));  //will hold the offset in the unsorted sam of the discordants reads
     
     size_t *all_disc_duplicate_offset_source =  NULL; //malloc(sizeof(size_t)); 
     
     size_t *total_disc_duplicates = calloc(1, sizeof(size_t));      
     //size_t *total_duplicate_number = calloc(1, sizeof(size_t));
-    size_t *local_disc_duplicate_number = calloc(1, sizeof(size_t));
     
     size_t discordantSize = 0;
 
@@ -1908,7 +1906,8 @@ int main (int argc, char *argv[]) {
                     //of discordant duplicates 
                     //local_disc_duplicate_offset_source = malloc( total_reads_discordant * sizeof(size_t));
 
-                    local_disc_duplicate_offset_source = writeSam_discordant(
+                    size_t local_disc_duplicate_number = 0;
+                    size_t *local_disc_duplicate_offset_source = writeSam_discordant(
                                                             split_rank,
                                                             output_dir,
                                                             header,
@@ -1927,11 +1926,11 @@ int main (int argc, char *argv[]) {
                                                             local_data,
                                                             goff[rank],
                                                             first_local_readNum,
-                                                            local_disc_duplicate_number
+                                                            &local_disc_duplicate_number
                                                         );
 
                     /*
-                    for (size_t k = 0; k < local_disc_duplicate_number[0]; k++){
+                    for (size_t k = 0; k < local_disc_duplicate_number; k++){
                         fprintf(stderr, "[MPISORT] rank %d all dup disc offset = %zu  offset= %zu \n", split_rank, 
                                 k, local_disc_duplicate_offset_source[k]);
 
@@ -1945,7 +1944,7 @@ int main (int argc, char *argv[]) {
                     
                     size_t max_disc_duplicates = 0;
 
-                    MPI_Allreduce(local_disc_duplicate_number, 
+                    MPI_Allreduce(&local_disc_duplicate_number,
                                     total_disc_duplicates, 
                                     1, 
                                     MPI_LONG_LONG_INT, 
@@ -1954,7 +1953,7 @@ int main (int argc, char *argv[]) {
 
                     size_t *disc_dup_by_rank = malloc(num_proc * sizeof(size_t));
                         
-                    MPI_Allgather( local_disc_duplicate_number , 
+                    MPI_Allgather(&local_disc_duplicate_number,
                                         1, 
                                         MPI_LONG_LONG_INT,
                                         disc_dup_by_rank, 
@@ -1963,7 +1962,7 @@ int main (int argc, char *argv[]) {
                                         split_comm);
                     free(disc_dup_by_rank);
 
-                    MPI_Allreduce(local_disc_duplicate_number ,
+                    MPI_Allreduce(&local_disc_duplicate_number,
                                     &max_disc_duplicates, 
                                         1, 
                                         MPI_LONG_LONG_INT,
@@ -1972,7 +1971,7 @@ int main (int argc, char *argv[]) {
     
                     size_t *tmp_vec = calloc(max_disc_duplicates, sizeof(size_t));
 
-                    for ( j = 0; j < *local_disc_duplicate_number; j++) 
+                    for ( j = 0; j < local_disc_duplicate_number; j++)
                         tmp_vec[j] = local_disc_duplicate_offset_source[j];
 
 
@@ -2014,7 +2013,6 @@ int main (int argc, char *argv[]) {
                     free(tmp_vec);
                     free(tmp_vec2);
                     free(local_disc_duplicate_offset_source);
-                    free(local_disc_duplicate_number);
 
                 }
                 else{
@@ -2073,7 +2071,8 @@ int main (int argc, char *argv[]) {
 
                 if (i == nbchr - 2){
 
-                    local_disc_duplicate_offset_source = parallel_sort_any_dim_discordant(
+                    size_t local_disc_duplicate_number = 0;
+                    size_t *local_disc_duplicate_offset_source = parallel_sort_any_dim_discordant(
                                                                     dimensions,                 //dimension for parabitonic
                                                                     local_readNum,
                                                                     split_rank,
@@ -2092,7 +2091,7 @@ int main (int argc, char *argv[]) {
                                                                     headerSize,
                                                                     header,
                                                                     chrNames[i],
-                                                                    local_disc_duplicate_number
+                                                                    &local_disc_duplicate_number
                                                                     );
                     /*
                         Now we exchange every local_disc_duplicate_offset_source
@@ -2102,7 +2101,7 @@ int main (int argc, char *argv[]) {
                     
                     size_t max_disc_duplicates = 0;
 
-                    MPI_Allreduce(local_disc_duplicate_number, 
+                    MPI_Allreduce(&local_disc_duplicate_number,
                                     total_disc_duplicates, 
                                     1, 
                                     MPI_LONG_LONG_INT, 
@@ -2111,7 +2110,7 @@ int main (int argc, char *argv[]) {
 
                     size_t *disc_dup_by_rank = malloc(num_proc * sizeof(size_t));
                         
-                    MPI_Allgather( local_disc_duplicate_number , 
+                    MPI_Allgather(&local_disc_duplicate_number,
                                         1, 
                                         MPI_LONG_LONG_INT,
                                         disc_dup_by_rank, 
@@ -2120,7 +2119,7 @@ int main (int argc, char *argv[]) {
                                         split_comm);
                     free(disc_dup_by_rank);
 
-                    MPI_Allreduce(local_disc_duplicate_number ,
+                    MPI_Allreduce(&local_disc_duplicate_number,
                                     &max_disc_duplicates, 
                                         1, 
                                         MPI_LONG_LONG_INT,
@@ -2129,7 +2128,7 @@ int main (int argc, char *argv[]) {
     
                     size_t *tmp_vec = calloc(max_disc_duplicates, sizeof(size_t));
 
-                    for ( j = 0; j < *local_disc_duplicate_number; j++) 
+                    for ( j = 0; j < local_disc_duplicate_number; j++)
                         tmp_vec[j] = local_disc_duplicate_offset_source[j];
 
 
@@ -2164,7 +2163,6 @@ int main (int argc, char *argv[]) {
                     free(tmp_vec);
                     free(tmp_vec2);
                     free(local_disc_duplicate_offset_source);
-                    free(local_disc_duplicate_number);
 
                 }
                 else {

@@ -1273,7 +1273,7 @@ void writeSam(
     size_t *data_size_to_sort                       = malloc(previous_local_readNum * sizeof(size_t));
     size_t *data_offsets_to_sort                    = malloc(previous_local_readNum * sizeof(size_t));
     size_t *sam_reads_offsets_source                = malloc(previous_local_readNum * sizeof(size_t));
-    size_t *sam_reads_offsets_source_sorted         = malloc(previous_local_readNum * sizeof(size_t));
+    size_t *sam_reads_offsets_source_sorted = NULL;
      
     /*
      * GET DATA AFTER BRUCK
@@ -1350,6 +1350,7 @@ void writeSam(
 		//qksort(new_offset_dest_index_phase3, previous_local_readNum, 0, previous_local_readNum - 1, compare_size_t);
 		
 		offsets_sorted = malloc(sizeof(size_t) * previous_local_readNum);
+		sam_reads_offsets_source_sorted = malloc(sizeof(size_t) * previous_local_readNum);
 
 
 		for (k = 0; k < previous_local_readNum; k++) {
@@ -1358,8 +1359,6 @@ void writeSam(
         		sam_reads_offsets_source_sorted[k] = sam_reads_offsets_source[new_offset_dest_index_phase3[k]];
     		}
 
-    		free(data_offsets_to_sort);
-    		free(sam_reads_offsets_source);
 
     		char_buff_uncompressed = malloc(size_t_buffer_uncompressed * sizeof(char) + 1);
     		char_buff_uncompressed[size_t_buffer_uncompressed] = 0;
@@ -1378,6 +1377,13 @@ void writeSam(
 
     free(new_offset_dest_index_phase3);
     free(data_reads_to_sort);
+    free(data_size_to_sort);
+    free(data_offsets_to_sort);
+    free(sam_reads_offsets_source);
+    for (m2 = 0; m2 < num_proc; m2++) {
+        free(data2[m2]);
+    }
+    free(data2);
    
     char *char_buff_uncompressed_with_duplicates = NULL;
     // sam_reads_offsets_source_sorted is freed in markduplicate
@@ -1693,18 +1699,7 @@ void writeSam(
     	MPI_File_close(&out);
     	free(path);
 
-    	for (m2 = 0; m2 < num_proc; m2++) {
-        	if (data2[m2]) {
-            		free(data2[m2]);
-        	}
-    	}
-
-    	if (data2) {
-        	free(data2);
-    	}
-
     	free(offsets_sorted);
-    	free(data_size_to_sort);
     	free(y);
     	free(y2);
     }
@@ -2443,8 +2438,6 @@ size_t * writeSam_discordant(
         		size_t_buffer_uncompressed += data_size_to_sort[new_offset_dest_index_phase3[k]];
     		}
 
-    		free(buff_reads_offsets_source);
-    		free(data_offsets_to_sort);
     		char_buff_uncompressed = malloc(size_t_buffer_uncompressed * sizeof(char) + 1);
     		char_buff_uncompressed[size_t_buffer_uncompressed] = 0;
     		char *p1 = char_buff_uncompressed;
@@ -2461,6 +2454,13 @@ size_t * writeSam_discordant(
     	}
     free(new_offset_dest_index_phase3);
     free(data_reads_to_sort);
+    free(data_size_to_sort);
+    free(data_offsets_to_sort);
+    free(buff_reads_offsets_source);
+    for (m2 = 0; m2 < num_proc; m2++) {
+        free(data2[m2]);
+    }
+    free(data2);
 
 
     //fprintf(stderr, "rank %d :::::[MPISORT]  char_buff_uncompressed = %s  \n", rank, char_buff_uncompressed);
@@ -2773,18 +2773,7 @@ size_t * writeSam_discordant(
     	MPI_File_close(&out);
     	free(path);
 
-    	for (m2 = 0; m2 < num_proc; m2++) {
-        	if (data2[m2]) {
-            		free(data2[m2]);
-        	}
-    	}
-
-    	if (data2) {
-        	free(data2);
-    	}
-
     	free(offsets_sorted);
-    	free(data_size_to_sort);
     	free(y);
     	free(y2);
         
@@ -3188,6 +3177,20 @@ void writeSam_unmapped(
     free(path);
 }
 
+
+/* Keep each run of equal coordinates on the rank assigned to its first read. */
+static size_t group_coordinate_ranks(const size_t *coordinates, int *ranks, size_t count)
+{
+    size_t reassigned = 0;
+    for (size_t i = 1; i < count; i++) {
+        assert(ranks[i - 1] <= ranks[i]);
+        if (ranks[i] != ranks[i - 1] && coordinates[i] == coordinates[i - 1]) {
+            ranks[i] = ranks[i - 1];
+            reassigned++;
+        }
+    }
+    return reassigned;
+}
 
 void writeSam_any_dim(
     int dimensions,
@@ -3793,42 +3796,8 @@ void writeSam_any_dim(
                 }
                 total += num_reads_per_jobs_phase1[k2];
             }        
-            //we use all_coordinates_phase1 to remove overlap of coordinates 
-            //between rank
-            int previous_rank           = all_rank_phase1_to_send[0];
-            int next_rank               = 0;
-            size_t previous_coordinate  = 0; 
-            size_t current_coordinate   = 0;
-            size_t k5                   = 0;
-
-            for (k = 1; k < total; k++){
-
-                next_rank = all_rank_phase1_to_send[k];
-                previous_rank = all_rank_phase1_to_send[k-1];
-                                
-                assert( previous_rank <= next_rank);
-                assert( previous_coordinate <= current_coordinate);
-
-                if (next_rank != previous_rank){
-                    
-                    //we get the previous coordinates
-                    previous_coordinate  = all_coordinates_phase1[k-1];
-                    current_coordinate   = all_coordinates_phase1[k];
-
-                    while ( previous_coordinate == current_coordinate ){
-                        //we have overlap we change the destination rank
-                            k5++;
-                            all_rank_phase1_to_send[k] = previous_rank;
-                            //md_log_rank_debug(master_job_phase_2, "[WRITE_ANY_DIM][PHASE 1] k = %zu previous_coordinate = %zu ::: current_coordinate = %zu \n", k, previous_coordinate, current_coordinate);
-                            //md_log_rank_debug(master_job_phase_2, "[WRITE_ANY_DIM][PHASE 1] k = %zu previous_rank = %d ::: next_rank = %d \n", k, previous_rank, next_rank);
-                            k++;
-                            current_coordinate = all_coordinates_phase1[k];
-                       
-                    }
-                    // otherwise we do nothing                    
-                }
-            }
-            md_log_rank_debug(master_job_phase_2, "[WRITE_ANY_DIM][PHASE 1] change the destination rank of %zu out of %zu total reads \n", k5, total);            
+            size_t reassigned = group_coordinate_ranks(all_coordinates_phase1, all_rank_phase1_to_send, total);
+            md_log_rank_debug(master_job_phase_2, "[WRITE_ANY_DIM][PHASE 1] change the destination rank of %zu out of %zu total reads \n", reassigned, total);
         } // end if (rank == master_job_phase_1)
     } //end if (rank < dimensions)
 
@@ -5226,11 +5195,13 @@ void writeSam_any_dim(
     } // end if  if (local_color == 0)
     else{
 
-        //we free vector comming from bruck
-        //but normaly empty
-        if (data_offsets != NULL) {
-            free(data_offsets);
+        for (m = 0; m < num_proc; m++) {
+            free(data_offsets[m]);
+            free(data_offsets_source[m]);
         }
+        free(data_offsets);
+        free(data_offsets_source);
+        free(number_of_reads_by_procs);
 
         for (m = 0; m < num_proc; m++) {
             if (data2[m]) {
@@ -5877,42 +5848,8 @@ size_t *writeSam_any_dim_discordant(
                 }
                 total += num_reads_per_jobs_phase1[k2];
             }        
-            //we use all_coordinates_phase1 to remove overlap of coordinates 
-            //between rank
-            int previous_rank           = all_rank_phase1_to_send[0];
-            int next_rank               = 0;
-            size_t previous_coordinate  = 0; 
-            size_t current_coordinate   = 0;
-            size_t k5                   = 0;
-
-            for (k = 1; k < total; k++){
-
-                next_rank = all_rank_phase1_to_send[k];
-                previous_rank = all_rank_phase1_to_send[k-1];
-                                
-                assert( previous_rank <= next_rank);
-                assert( previous_coordinate <= current_coordinate);
-
-                if (next_rank != previous_rank){
-                    
-                    //we get the previous coordinates
-                    previous_coordinate  = all_coordinates_phase1[k-1];
-                    current_coordinate   = all_coordinates_phase1[k];
-
-                    while ( previous_coordinate == current_coordinate ){
-                        //we have overlap we change the destination rank
-                            k5++;
-                            all_rank_phase1_to_send[k] = previous_rank;
-                            //md_log_rank_debug(master_job_phase_2, "[WRITE_ANY_DIM][PHASE 1] k = %zu previous_coordinate = %zu ::: current_coordinate = %zu \n", k, previous_coordinate, current_coordinate);
-                            //md_log_rank_debug(master_job_phase_2, "[WRITE_ANY_DIM][PHASE 1] k = %zu previous_rank = %d ::: next_rank = %d \n", k, previous_rank, next_rank);
-                            k++;
-                            current_coordinate = all_coordinates_phase1[k];
-                       
-                    }
-                    // otherwise we do nothing                    
-                }
-            }
-            md_log_rank_debug(master_job_phase_2, "[WRITE_ANY_DIM][PHASE 1] change the destination rank of %zu out of %zu total reads \n", k5, total);            
+            size_t reassigned = group_coordinate_ranks(all_coordinates_phase1, all_rank_phase1_to_send, total);
+            md_log_rank_debug(master_job_phase_2, "[WRITE_ANY_DIM][PHASE 1] change the destination rank of %zu out of %zu total reads \n", reassigned, total);
         } // end if (rank == master_job_phase_1)
     } //end if (rank < dimensions)
 
@@ -7296,11 +7233,13 @@ size_t *writeSam_any_dim_discordant(
     } // end if  if (local_color == 0)
     else{
 
-        //we free vector comming from bruck
-        //but normaly empty
-        if (data_offsets != NULL) {
-            free(data_offsets);
+        for (m = 0; m < num_proc; m++) {
+            free(data_offsets[m]);
+            free(data_offsets_source[m]);
         }
+        free(data_offsets);
+        free(data_offsets_source);
+        free(number_of_reads_by_procs);
 
         for (m = 0; m < num_proc; m++) {
             if (data2[m]) {
