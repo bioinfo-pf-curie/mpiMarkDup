@@ -118,7 +118,7 @@ int opticalDistance;
 
 int main (int argc, char *argv[]) {
 
-    char *x, *y, *z, *xbuf, *hbuf, *chrNames[MAXNBCHR], *rgNames[MAXNBCHR];
+    char *x, *y, *z, *xbuf, *hbuf, *chrNames[MAXNBCHR];
     off_t hsiz;
     struct stat st;
 
@@ -126,7 +126,7 @@ int main (int argc, char *argv[]) {
     //MPI_File mpi_file_split_comm;
     MPI_Offset fileSize, unmapped_start;
     int num_proc, rank, fd;
-    int res, nbchr, nbrg,i;
+    int res, nbchr, i;
     int ierr, errorcode = MPI_ERR_OTHER;
     int g_rank, g_size;
     int split_rank, split_size; //after split communication we update the rank and the size
@@ -167,7 +167,6 @@ int main (int argc, char *argv[]) {
     CHTbl ref_htbl;
 
     //Hash table containing rg
-    CHTbl rg_htbl;
 
     /* Set default values */
     compression_level = 3;
@@ -333,39 +332,12 @@ int main (int argc, char *argv[]) {
     hbuf = strndup(xbuf, hsiz);
 
 
-    //now see barcode
-    memset(rgNames, 0, sizeof(rgNames)); //all elements of rgNames is init 0
-    x = xbuf;
-    nbrg = 0;
-    
-    while (*x == '@') { //Every line that starts with "@" is part of the header
-        y = strchr(x, '\n');  //renvoie un pointeur sur la première occurrence du caractère c dans la chaîne s
-        z = x; //z pointe sur x, qui est dans un premier temps la première ligne du fichier
-        x = y + 1;
-        if (strncmp(z, "@RG", 3) != 0) continue;
-        /* Save read group names */
-        y = strstr(z, "ID:");  //finds the first occurence of RG: in the String z
-        assert(y != NULL);
-        z = y + 3; //adress's position y + 3
-        while (*z && !isspace((unsigned char)*z)) z++;
-        rgNames[nbrg++] = strndup(y + 3, z - y - 3); //recover only (z-y-3) of (y + 3)
-        assert(nbrg < MAXNBCHR - 2);
-    }
-
-    //init hash table for read group
-    if (chtbl_init(&rg_htbl, PRIME_TBLSIZ, hashpjw ) != 0)
-         return 1;
-
-    //populate hash table for read group
-    for(i = 0; i < (nbrg); i++){
-        if (chtbl_insert(&rg_htbl, rgNames[i], i)  != 0)
-        return 1;
-    }
+    ReadGroups *groups = parseReadGroups(hbuf);
 
     if (rank == 0) {
         fprintf(stderr, "The size of the file is %zu bytes\n", (size_t)st.st_size);
         fprintf(stderr, "Header has %d+2 references\n", nbchr - 2);
-	fprintf(stderr, "Header has %d read group\n", nbrg);
+	fprintf(stderr, "Header has %d read group\n", readGroupCount(groups));
     }
 
     int size_asp = asprintf(&header, "@HD\tVN:1.0\tSO:%s\n%s", sort_name, hbuf);
@@ -2026,7 +1998,7 @@ int main (int argc, char *argv[]) {
                         output_dir,
                         header,
 			&ref_htbl,
-			&rg_htbl,
+			groups,
                         local_readNum,
                         chrNames[i],
                         split_size,
@@ -2187,7 +2159,7 @@ int main (int argc, char *argv[]) {
                                             headerSize,
                                             header,
 					    &ref_htbl,
-					    &rg_htbl,
+					    groups,
                                             chrNames[i],
 					    &sl
                                             );
@@ -2275,12 +2247,11 @@ int main (int argc, char *argv[]) {
     Destroy(&sl);
 
     for ( i = 0; i < nbchr; i++) free(chrNames[i]);
-    for ( i = 0; i < nbrg; i++) free(rgNames[i]);
 
     free(reads); //ok
     free(readNumberByChr); //ok
     chtbl_destroy(&ref_htbl);
-    chtbl_destroy(&rg_htbl);
+    freeReadGroups(groups);
     res = MPI_Finalize();
     assert(res == MPI_SUCCESS);
 

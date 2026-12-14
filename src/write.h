@@ -36,6 +36,7 @@
 
 #include <mpi.h>
 
+#include "createLBList.h"
 #include "qksort.h"
 #include "writeUtils.h"
 #include "parallelBitonicSort.h"
@@ -59,7 +60,7 @@ void writeSam(
 		char* output_dir,
 		char* header,
 		CHTbl *htblref,
-		CHTbl *htblrg,
+		const ReadGroups *groups,
 		size_t local_readNum,
 		char* chrName,
 		int total_num_proc,  //this is the number of proc in split communication
@@ -337,7 +338,7 @@ void writeSam_any_dim(
 		char* output_dir,
 		char* header,
 		CHTbl *htblref,
-		CHTbl *htblrg,
+		const ReadGroups *groups,
 		size_t local_readNum,
 		size_t total_num_read,
 		char* chrName,

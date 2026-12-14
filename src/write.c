@@ -652,7 +652,7 @@ void writeSam(
     char *output_dir,
     char *header,
     CHTbl *htblref,
-    CHTbl *htblrg,
+    const ReadGroups *groups,
     size_t local_readNum,
     char *chrName,
     int total_num_proc,  //this is the number of proc in split communication
@@ -1395,7 +1395,7 @@ void writeSam(
                                                             previous_local_readNum, 
                                                             header, 
 							    htblref,
-							    htblrg,
+							    groups,
                                                             split_comm,
                                                             sam_reads_offsets_source_sorted, 
 							    list);
@@ -3200,7 +3200,7 @@ void writeSam_any_dim(
     char *output_dir,
     char *header,
     CHTbl *htblref,
-    CHTbl *htblrg,
+    const ReadGroups *groups,
     size_t local_readNum,
     size_t total_num_read,
     char *chrName,
@@ -4898,7 +4898,7 @@ void writeSam_any_dim(
                                                             local_readNum, 
                                                             header,
 							    htblref,
-							    htblrg, 
+                                                            groups,
                                                             split_comm_2,
                                                             buff_reads_offsets_source_sorted, 
 							    list);

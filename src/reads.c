@@ -141,6 +141,7 @@ void cloneRead(readInfo *read, readInfo *clonedRead) {
     clonedRead->cigar   = strdup(read->cigar);
     clonedRead->mate_rank = read->mate_rank;
     clonedRead->readLb = read->readLb;
+    clonedRead->readGroup = read->readGroup;
     clonedRead->readChromosome = read->readChromosome;
     clonedRead->mateChromosome = read->mateChromosome;
     clonedRead->d = read->d;

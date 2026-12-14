@@ -34,6 +34,7 @@
 
 #include <mpi.h>
 
+#include "createLBList.h"
 #include "qksort.h"
 #include "writeUtils.h"
 #include "parallelBitonicSort.h"
@@ -58,7 +59,7 @@ void parallel_sort_any_dim(						//dimensions for parabitonic
 		size_t headerSize,
 		char* header,
 		CHTbl *htblref,
-		CHTbl *htblrg,
+		const ReadGroups *groups,
 		char *chrName,
 		skip_list *list
 		);

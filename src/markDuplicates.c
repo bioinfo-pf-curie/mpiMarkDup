@@ -379,7 +379,7 @@ readInfo *readParsing (char *sam_buff,
                         size_t *buffer_reads_offset_source,  
                         MPI_Comm comm,
 			CHTbl *htblref,
-	       		CHTbl *htblrg ) {
+                        const ReadGroups *groups ) {
 
 
     #define _read_token_tab(_p) (_p); do { char *tab = strchr((_p), '\t'); if (!tab) goto err_ret;  (_p) = tab + 1; } while (0)
@@ -388,7 +388,7 @@ readInfo *readParsing (char *sam_buff,
 
     int rank, num_proc;
     char *q = sam_buff;
-    char *tokenCar, *y, *z;
+    char *tokenCar;
     char *u;
     unsigned int readUnmapped;
     unsigned int mateUnmapped;
@@ -609,17 +609,9 @@ readInfo *readParsing (char *sam_buff,
         }
     }
 
-    //now we search the RG tag like RG:Z:foo
-
-     y = strstr(q, "RG:Z:");
-     assert(y != NULL);
-     z = y + 5; //adress's position y + 3
-     while (*z && !isspace((unsigned char)*z)) z++;
-     tokenCar=strndup(y + 5, z - y - 5);
-     assert(tokenCar); 
-     read->readLb = chtbl_lookup(htblrg, tokenCar);
-     free(tokenCar); 
-
+    ReadGroupIds ids = lookupReadGroup(groups, q);
+    read->readGroup = ids.group;
+    read->readLb = ids.library;
 
     if (opticalDistance > 0) {
         read->physicalLocation = computePhysicalLocation(read);
@@ -631,33 +623,6 @@ readInfo *readParsing (char *sam_buff,
     read->mate_fingerprint = read2mateFP(read);
     assert(read->fingerprint);
 
-    //read->readLb = 0;
-    /*
-    //Now we search in the flag for LB name
-    while (getTokenTab(&q, &tokenCar)) {
-        if (strncmp(tokenCar, "LB:Z:", strlen("LB:Z:")) == 0) {
-            //fillReadLBValue(tokenCar, read);
-            char *lbName = getReadTagValue(tokenCar, "LB:Z:");
-
-            if (strcmp(lb->lbList[lb->lastLb], lbName) == 0) {
-                read->readLb = lb->lastLb;
-
-            } else {
-                for (i = 0; i < lb->lbNum; ++i) {
-                    if (strcmp(lb->lbList[i], lbName) == 0) {
-                        read->readLb = i;
-                    }
-                }
-            }
-
-            free(lbName);
-            free(tokenCar);
-            break;
-        }
-
-        free(tokenCar);
-    }*/
-    
     return read;
 
     err_ret:
@@ -735,7 +700,7 @@ int areComparableForDuplicates(readInfo *pair1, readInfo *pair2, const int isPai
 
 inline int closeEnough(readInfo *lhs, readInfo *rhs) {
     coord a = lhs->physicalLocation, b = rhs->physicalLocation;
-    return lhs != rhs && lhs->readLb == rhs->readLb &&
+    return lhs != rhs && lhs->readGroup >= 0 && lhs->readGroup == rhs->readGroup &&
            a.tilePrefixLength && a.tilePrefixLength == b.tilePrefixLength &&
            memcmp(lhs->Qname, rhs->Qname, a.tilePrefixLength) == 0 &&
            abs(a.x - b.x) <= opticalDistance && abs(a.y - b.y) <= opticalDistance;
@@ -1870,7 +1835,7 @@ readInfo *buildReadEnds_v2(readInfo *mate, readInfo *read, llist_t *readEndsList
  */
 
 int parseLibraries( CHTbl *htblref,
-		    CHTbl *htblrg,
+		    const ReadGroups *groups,
 		    char *bufferReads, 
                     Interval *intervalByProc, 
                     llist_t *fragList, 
@@ -1939,7 +1904,7 @@ int parseLibraries( CHTbl *htblref,
         }
         q = end + 1;
         *end = '\0';
-        read = readParsing(tok, intervalByProc, readCounter, counter, reads_buffer_offset_source, comm, htblref, htblrg);
+        read = readParsing(tok, intervalByProc, readCounter, counter, reads_buffer_offset_source, comm, htblref, groups);
         *end = '\n';
         counter++;
        
@@ -2501,6 +2466,7 @@ static size_t exchangeExternFrag(llist_t *fragList,
 
 		              if (matesByProc[i]->fingerprint == fragMateFingerprint) {
 
+                        matesByProc[i]->readGroup = node->read->readGroup;
                         matesByProc[i]->physicalLocation = node->read->physicalLocation;
                         buildReadEnds(matesByProc[i], node->read, readEndsList );    
 
@@ -2557,7 +2523,7 @@ char *markDuplicate (char *bufferReads,
                     size_t readNum, 
                     char *header, 
                     CHTbl *htblref,
-		    CHTbl *htblrg,
+		    const ReadGroups *groups,
 		    MPI_Comm comm1, 
                     size_t *sam_reads_offset_source,
 		    skip_list *sl) {
@@ -2605,7 +2571,7 @@ char *markDuplicate (char *bufferReads,
     	char **samTokenLines = NULL;
     	
     	parseLibraries(htblref,
-		    htblrg,	
+                    groups,
 		    bufferReads, 
                     intervalByProc, 
                     fragList, 

@@ -25,6 +25,12 @@ test checks that empty writer ranks are exercised, every input alignment
 appears once in each expected output, and duplicate flags match one rank.
 
 `test_picard.py` also requires `samtools` and the Picard command-line wrapper.
+With the same tools installed, run `python3 functional-tests/test_optical_distance.py --picard`
+to check Picard's `READ_PAIR_OPTICAL_DUPLICATES` and the 11 mandatory SAM fields
+at 1, 2, 4, and 8 MPI ranks. Cases include distance and tile boundaries, a
+three-pair chain in both input orders, and optical detection disabled.
+Without `--picard`, the optical test checks the same fixtures against their
+expected counts and records using only mpiMarkDup and MPI.
 Set `MPIMARKDUP`, `MPIRUN`, `SAMTOOLS`, or `PICARD` to executable paths if
 they are not in `PATH`. Set `TMPDIR` to choose where temporary files go.
 

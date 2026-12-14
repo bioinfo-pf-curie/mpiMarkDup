@@ -160,7 +160,7 @@ size_t parseLibrariesDiscordant(char *bufferReads,
                                 size_t readNum, 
                                 size_t readIndex, 
                                 chrInfo *chr, 
-                                lbInfo *lb,
+                                const ReadGroups *groups,
                                 size_t *disc_offsets_source, 
                                 MPI_Comm comm) {
     int rank, num_proc;
@@ -197,7 +197,7 @@ size_t parseLibrariesDiscordant(char *bufferReads,
 
         // parse read
         getLine(&q, &tok);
-        read = readParsingDiscordant(tok, intervalByProc, readCounter, counter, chr, lb, disc_offsets_source, comm);
+        read = readParsingDiscordant(tok, intervalByProc, readCounter, counter, chr, groups, disc_offsets_source, comm);
         
         counter++;
 
@@ -310,7 +310,7 @@ readInfo *readParsingDiscordant (char *sam_buff,
                                 size_t readIndex,
                                 size_t counter, 
                                 chrInfo *chr, 
-                                lbInfo *lb,
+                                const ReadGroups *groups,
                                 size_t *disc_offsets_source,  
                                 MPI_Comm comm) {
 
@@ -538,31 +538,10 @@ readInfo *readParsingDiscordant (char *sam_buff,
 
     assert(read->fingerprint);
 
-    //Now we search in the flag for LB name
-    while (getTokenTab(&q, &tokenCar)) {
-        if (strncmp(tokenCar, "LB:Z:", strlen("LB:Z:")) == 0) {
-            //fillReadLBValue(tokenCar, read);
-            char *lbName = getReadTagValue(tokenCar, "LB:Z:");
+    ReadGroupIds ids = lookupReadGroup(groups, q);
+    read->readGroup = ids.group;
+    read->readLb = ids.library;
 
-            if (strcmp(lb->lbList[lb->lastLb], lbName) == 0) {
-                read->readLb = lb->lastLb;
-
-            } else {
-                for (i = 0; i < lb->lbNum; ++i) {
-                    if (strcmp(lb->lbList[i], lbName) == 0) {
-                        read->readLb = i;
-                    }
-                }
-            }
-
-            free(lbName);
-            free(tokenCar);
-            break;
-        }
-
-        free(tokenCar);
-    }
-    
     return read;
 }
 
@@ -654,6 +633,7 @@ size_t exchangeExternFragDiscordant(llist_t *fragList, llist_t *readEndsList,
 
 		              if (matesByProc[i]->fingerprint == fragMateFingerprint) {
 
+                        matesByProc[i]->readGroup = node->read->readGroup;
                         matesByProc[i]->physicalLocation = node->read->physicalLocation;
                         buildReadEndsDiscordant(matesByProc[i], node->read, readEndsList, 1);
                         insertReadInList(fragList, matesByProc[i]) ;
@@ -808,9 +788,8 @@ char *markDuplicateDiscordant (char *bufferReads,
     		double timeStamp, timeStart = MPI_Wtime();
   
     		chrInfo chr;
-    		lbInfo lb;
+                ReadGroups *groups = parseReadGroups(header);
     		initChrInfo(&chr, header);
-    		initLbInfo(&lb, header);
 
     		if (chr.chrNum == 0) 
         		md_log_error("There isn't chromosome in the header, please check the input sam file.");
@@ -847,7 +826,7 @@ char *markDuplicateDiscordant (char *bufferReads,
                     readNum, 
                     readIndexOffset, 
                     &chr,  
-                    &lb, 
+                    groups,
                     disc_offsets_source,
                     comm);
     	
@@ -930,7 +909,7 @@ char *markDuplicateDiscordant (char *bufferReads,
     		if (disc_offsets_source)        free(disc_offsets_source);
 
     		freeChrInfo(&chr);
-    		freeLbInfo(&lb);
+                freeReadGroups(groups);
     		hashTableDestroy(htbl);
 
     		//md_set_log_comm(previousComm);

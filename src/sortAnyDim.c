@@ -830,7 +830,7 @@ void parallel_sort_any_dim(
 		size_t headerSize,
 		char* header,
 		CHTbl *htblref,
-		CHTbl *htblrg,
+		const ReadGroups *groups,
 		char *chrNames,
 		skip_list *list){
 
@@ -1501,7 +1501,7 @@ void parallel_sort_any_dim(
 			output_dir,
 			header,
 			htblref,
-			htblrg,
+			groups,
 			local_readNum,
 			total_reads_by_chr,
 			chrNames,

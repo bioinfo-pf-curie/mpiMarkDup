@@ -55,6 +55,7 @@ typedef struct readInfo {
     int mate_rank;                   /**< the rank where the mate is supposed to be */
     int phred_score;                 /**< read phred score */
     int readLb;                      /**< read library number */
+    int readGroup;                   /**< read group for optical duplicate classification */
     int pairPhredScore;              /**< paired-end phred score */
     int readChromosome;              /**< read chromosome number */
     int mateChromosome; 
