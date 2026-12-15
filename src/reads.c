@@ -22,6 +22,39 @@
 */
 
 #include "reads.h"
+#include <stdio.h>
+
+const char *umiTag = NULL;
+
+void readUmi(readInfo *read, const char *optionalFields) {
+    if (!umiTag) return;
+    for (const char *tag = optionalFields; *tag;) {
+        size_t length = strcspn(tag, "\t\r\n");
+        if (length > 5 && strncmp(tag, umiTag, 2) == 0 && strncmp(tag + 2, ":Z:", 3) == 0) {
+            read->umi = strndup(tag + 5, length - 5);
+            if (!read->umi) MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+            return;
+        }
+        if (tag[length] != '\t') break;
+        tag += length + 1;
+    }
+    fprintf(stderr, "Read %s requires a nonempty %s:Z: UMI tag\n", read->Qname, umiTag);
+    MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+}
+
+int compareUmis(const readInfo *a, const readInfo *b) {
+    if (a->umi == b->umi) return 0;
+    if (!a->umi) return -1;
+    if (!b->umi) return 1;
+    return strcmp(a->umi, b->umi);
+}
+
+void checkMateUmis(const readInfo *a, const readInfo *b) {
+    if (compareUmis(a, b) != 0) {
+        fprintf(stderr, "Mates of %s have different %s UMIs\n", a->Qname ? a->Qname : b->Qname, umiTag);
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    }
+}
 
 
 /**
@@ -35,6 +68,8 @@ int freeRead(readInfo* read) {
     if (!read){
         return -1;
     }
+    free(read->umi);
+    read->umi = NULL;
 
     if (read->Qname) {
         free(read->Qname);
@@ -138,9 +173,14 @@ void cloneRead(readInfo *read, readInfo *clonedRead) {
     //readInfo *clonedRead = calloc(1, sizeof(readInfo));
     clonedRead->fingerprint = read->fingerprint;
     clonedRead->Qname   = strdup(read->Qname);
+    if (read->umi) {
+        clonedRead->umi = strdup(read->umi);
+        if (!clonedRead->umi) MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+    }
     clonedRead->cigar   = strdup(read->cigar);
     clonedRead->mate_rank = read->mate_rank;
     clonedRead->readLb = read->readLb;
+    clonedRead->readGroup = read->readGroup;
     clonedRead->readChromosome = read->readChromosome;
     clonedRead->mateChromosome = read->mateChromosome;
     clonedRead->d = read->d;

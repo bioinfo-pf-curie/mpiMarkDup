@@ -30,7 +30,13 @@
 #include <config.h>
 #endif
 
+#include <stdint.h>
 #include "writeUtils.h"
+#include "mpiLargeTransfer.h"
+
+/* These point-to-point calls exchange contiguous arrays with matching counts. */
+#define MPI_Send mpi_send_large
+#define MPI_Recv mpi_recv_large
 
 size_t g_wu_readNum;
 size_t g_wu_totalReadNum;
@@ -51,12 +57,24 @@ void create_read_dt(int rank, int num_proc, int *ranks, int* buffs, char** data,
  	int i;
  	size_t j;
  	//Variable for datatype struct almost classic
- 	MPI_Aint indices[readNum];
- 	int blocklens[readNum];
+	if (readNum > INT_MAX || readNum > SIZE_MAX / sizeof(MPI_Aint) ||
+	    readNum > SIZE_MAX / sizeof(int) || readNum > SIZE_MAX / sizeof(MPI_Datatype)) {
+		fprintf(stderr, "Too many reads for one MPI datatype\n");
+		MPI_Abort(MPI_COMM_WORLD, 1);
+		abort();
+	}
+	size_t allocation_count = readNum ? readNum : 1;
+	MPI_Aint *indices = malloc(allocation_count * sizeof(*indices));
+	int *blocklens = malloc(allocation_count * sizeof(*blocklens));
 
  	//fprintf(stderr, "Rank %d :::::[WRITE] readNum = %zu \n", rank, readNum );
  	
- 	MPI_Datatype oldtypes[readNum];
+	MPI_Datatype *oldtypes = malloc(allocation_count * sizeof(*oldtypes));
+	if (!indices || !blocklens || !oldtypes) {
+		fprintf(stderr, "Unable to allocate MPI datatype arrays\n");
+		MPI_Abort(MPI_COMM_WORLD, 1);
+		abort();
+	}
 
  	/* Adress originally referencing on data
  	 * data : char** buff in which the read data must be organized by destination rank
@@ -126,7 +144,10 @@ void create_read_dt(int rank, int num_proc, int *ranks, int* buffs, char** data,
 
 
  	//Create struct
- 	MPI_Type_create_struct(readNum, blocklens, indices, oldtypes, dt);
+ 	MPI_Type_create_struct((int)readNum, blocklens, indices, oldtypes, dt);
+	free(indices);
+	free(blocklens);
+	free(oldtypes);
 
  }
 
@@ -170,7 +191,8 @@ int create_send_datatype_for_unsigned_int(int rank, int size, size_t *num_reads_
 			//MPI_Get_address(dest_size[(i+rank)%size], &indices[j]);
 			indices[j] = (MPI_Aint)dest_size[(i+rank)%size];
 			(*recv_index)[j] = (i+rank)%size;
-			blocklens[j] = (int)(num_reads_by_procs[(i+rank)%size]);
+			blocklens[j] = mpi_checked_int_count(num_reads_by_procs[(i+rank)%size],
+			                                     "MPI datatype block", MPI_COMM_WORLD);
 			total += blocklens[j];
 			oldtypes[j] = MPI_UNSIGNED;
 
@@ -236,7 +258,8 @@ int create_send_datatype_for_size(int rank, int size, size_t *num_reads_by_procs
 			//MPI_Get_address(dest_size[(i+rank)%size], &indices[j]);
 			indices[j] = (MPI_Aint)dest_size[(i+rank)%size];
 			(*recv_index)[j] = (i+rank)%size;
-			blocklens[j] = (int)(num_reads_by_procs[(i+rank)%size]);
+			blocklens[j] = mpi_checked_int_count(num_reads_by_procs[(i+rank)%size],
+			                                     "MPI datatype block", MPI_COMM_WORLD);
 			total += blocklens[j];
 			oldtypes[j] = MPI_INT;
 
@@ -299,7 +322,8 @@ int create_send_datatype_for_offsets(int rank, int size, size_t *num_reads_by_pr
 			MPI_Get_address(dest_offsets[(i+rank)%size], &indices[j]);
 			//indices[j] = dest_offsets[(i+rank)%size];
 			(*recv_index)[j] = (i+rank)%size;
-			blocklens[j] = (int)(num_reads_by_procs[(i+rank)%size]);
+			blocklens[j] = mpi_checked_int_count(num_reads_by_procs[(i+rank)%size],
+			                                     "MPI datatype block", MPI_COMM_WORLD);
 			total += blocklens[j];
 			oldtypes[j] = MPI_LONG_LONG_INT;
 
@@ -361,7 +385,8 @@ int create_send_datatype_for_reads(int rank, int size, size_t *buffs, char** dat
 		if (vect[i] != 0){
 			MPI_Get_address(data[(i+rank)%size], &indices[j]);
 			(*recv_index)[j] = (i+rank)%size;
-			blocklens[j] = (int)buffs[(i+rank)%size];
+			blocklens[j] = mpi_checked_int_count(buffs[(i+rank)%size],
+			                                     "MPI datatype byte block", MPI_COMM_WORLD);
 			total += blocklens[j];
 			oldtypes[j] = MPI_CHAR;
 

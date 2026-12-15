@@ -1,6 +1,6 @@
 # Process this file with autoconf to produce a configure script.
 AC_PREREQ([2.69])
-AC_INIT([mpimd], [1.2])
+AC_INIT([mpimd], [1.4])
 
 #for install-sh, depcomp,...
 AC_CONFIG_AUX_DIR([build-aux])
@@ -52,7 +52,6 @@ AC_TYPE_UINT8_T
 AC_CHECK_LIB([m], [log2])
 AC_CHECK_LIB([m], [max])
 AC_CHECK_LIB([z], [inflate])
-AC_CHECK_LIB([crypto], [EVP_Digest])
 
 # Checks for library functions.
 AC_CHECK_FUNCS([malloc_trim])

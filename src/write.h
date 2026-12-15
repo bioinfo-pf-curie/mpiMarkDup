@@ -36,9 +36,12 @@
 
 #include <mpi.h>
 
+#include "createLBList.h"
 #include "qksort.h"
 #include "writeUtils.h"
 #include "parallelBitonicSort.h"
+
+void set_local_input_length(size_t length);
 /*
 typedef struct skip_node_t {
 	int key, level; 
@@ -57,7 +60,7 @@ void writeSam(
 		char* output_dir,
 		char* header,
 		CHTbl *htblref,
-		CHTbl *htblrg,
+		const ReadGroups *groups,
 		size_t local_readNum,
 		char* chrName,
 		int total_num_proc,  //this is the number of proc in split communication
@@ -264,7 +267,7 @@ void bruck_reads(	MPI_Comm comm,
 void bruck_offsets( MPI_Comm comm,
 					int rank, 
 					int num_proc, 
-					int local_readNum, 
+					size_t local_readNum,
 					size_t* number_of_reads_by_procs, 
 					size_t ** data_offsets, 
 					int *new_rank, 
@@ -335,7 +338,7 @@ void writeSam_any_dim(
 		char* output_dir,
 		char* header,
 		CHTbl *htblref,
-		CHTbl *htblrg,
+		const ReadGroups *groups,
 		size_t local_readNum,
 		size_t total_num_read,
 		char* chrName,

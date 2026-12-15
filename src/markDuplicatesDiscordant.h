@@ -46,7 +46,7 @@ readInfo *readParsingDiscordant (char *sam_buff,
                                 size_t readIndex,
                                 size_t counter, 
                                 chrInfo *chr, 
-                                lbInfo *lb,
+                                const ReadGroups *groups,
                                 size_t *disc_offsets_source,  
                                 MPI_Comm comm); 
 
@@ -65,7 +65,7 @@ size_t parseLibrariesDiscordant(char *bufferReads,
                                 size_t readNum, 
                                 size_t readIndex, 
                                 chrInfo *chr, 
-                                lbInfo *lb, 
+                                const ReadGroups *groups,
                                 size_t *disc_offsets_source,
                                 MPI_Comm comm);
 

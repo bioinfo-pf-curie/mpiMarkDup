@@ -4,7 +4,6 @@
 
 * an implementation of the [Message Passing Interface (MPI)](https://en.wikipedia.org/wiki/Message_Passing_Interface) standard such as [mpich](https://www.mpich.org/), [open-mpi](https://www.open-mpi.org/) or [Intel® MPI Library](https://software.intel.com/en-us/mpi-library)
 * [zlib](https://zlib.net/)
-* [openssl](https://www.openssl.org/)
 * [autoconf](https://www.gnu.org/software/autoconf/)
 * [automake 1.13](https://www.gnu.org/software/automake/)
 * [make](https://www.gnu.org/software/make/)

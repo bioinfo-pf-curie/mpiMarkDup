@@ -25,12 +25,18 @@ compatible with samtools. \
 The programm markduplicates discordant reads and optical duplicates. \
 Discordant reads are also marked in a separates BGZF file. 
 
-example of command lines: \
-mpirun numactl --interleave=all  $MPIMD $SAM $OUTPUT -q 0 -d 1000 -v 4 \
-OUTPUT is the output directory \
-d is for optical distance \
-v is for log level \
-q if for quality 
+To sort and mark duplicates using four MPI ranks:
+
+```sh
+mkdir -p marked
+mpirun -n 4 mpiMarkDup input.sam marked -q 0 -d 1000 -v 4
+```
+
+For reads tagged with a **unique molecular identifier (UMI)**, add `-u RX`
+if the barcode is stored in the `RX:Z:` SAM tag. This marks duplicates only
+when the library, fragment endpoints, and UMI match. Without `-u`, mpiMarkDup
+ignores UMI tags. See [UMI-aware duplicate marking](docs/README.md#umi-aware-duplicate-marking)
+for input requirements and examples.
 
 ## Contacts
 

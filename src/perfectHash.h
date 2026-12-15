@@ -39,8 +39,6 @@
 #include <assert.h>
 #include <string.h>
 
-// use -lcrypto to compile
-// TODO:should be replaced by another open project
 #include <mpi.h>
 
 #include "reads.h"

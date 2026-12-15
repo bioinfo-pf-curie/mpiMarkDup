@@ -63,6 +63,7 @@
 #include "mergeSort.h"
 #include "parallelBitonicSort.h"
 #include "parallelBitonicSort2.h"
+#include "mpiLargeTransfer.h"
 
 // we limit to 1gb per proc
 
@@ -318,8 +319,8 @@ void Merge_split(
         int       partner       /* in     */
         ) {
 
-	 int number_amount;
 	 size_t k=0;
+	 if (list_size > SIZE_MAX / (2 * sizeof(size_t))) MPI_Abort(COMM_WORLD, MPI_ERR_COUNT);
 
 	 size_t *temp_key_list1 = malloc(list_size*sizeof(size_t));
 	 size_t *temp_key_list2 = malloc(list_size*sizeof(size_t));
@@ -335,7 +336,6 @@ void Merge_split(
 	  *
 	  */
 
-	 MPI_Status status;
 	 int res;
 	 size_t *interbuff;
 	 res = MPI_Alloc_mem((2*list_size)*sizeof(size_t), MPI_INFO_NULL, &interbuff);
@@ -352,21 +352,9 @@ void Merge_split(
 	 assert(res == MPI_SUCCESS);
 
 
-	 MPI_Sendrecv(interbuff,
-			 	  2*list_size,
-			 	  MPI_LONG_LONG_INT,
-			 	  partner,
-			 	  0,
-			 	  interbuff2,
-			 	  2*list_size,
-			 	  MPI_LONG_LONG_INT,
-			 	  partner,
-			 	  0,
-			 	  COMM_WORLD,
-			 	  &status);
-
-
-	 MPI_Get_count(&status, MPI_PACKED, &number_amount);
+	 res = mpi_sendrecv_size_t_large(interbuff, interbuff2, 2 * list_size,
+	                                 partner, 0, COMM_WORLD);
+	 if (res != MPI_SUCCESS) MPI_Abort(COMM_WORLD, res);
 
 	 for ( k = 0 ; k < list_size; k++ ){
 		 temp_key_list1[k] = interbuff2[k];

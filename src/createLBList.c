@@ -30,6 +30,75 @@
 #include <stdlib.h>
 
 #include "createLBList.h"
+#include "khash.h"
+#include <mpi.h>
+
+KHASH_MAP_INIT_STR(rg_ids, ReadGroupIds)
+KHASH_MAP_INIT_STR(library_ids, int)
+
+struct ReadGroups {
+    char *header;
+    khash_t(rg_ids) *ids;
+};
+
+ReadGroups *parseReadGroups(const char *header) {
+    ReadGroups *groups = malloc(sizeof(*groups));
+    khash_t(library_ids) *libraries = kh_init(library_ids);
+    if (!groups || !libraries) MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+    groups->header = strdup(header);
+    groups->ids = kh_init(rg_ids);
+    if (!groups->header || !groups->ids) MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+
+    char *lines;
+    for (char *line = strtok_r(groups->header, "\r\n", &lines); line; line = strtok_r(NULL, "\r\n", &lines)) {
+        if (strncmp(line, "@RG\t", 4) != 0) continue;
+        char *id = NULL, *lb = NULL, *fields;
+        for (char *tag = strtok_r(line + 4, "\t", &fields); tag; tag = strtok_r(NULL, "\t", &fields)) {
+            if (strncmp(tag, "ID:", 3) == 0) id = tag + 3;
+            if (strncmp(tag, "LB:", 3) == 0) lb = tag + 3;
+        }
+        if (!id) continue;
+        int library = -1, inserted;
+        if (lb && *lb) {
+            khiter_t k = kh_put(library_ids, libraries, lb, &inserted);
+            if (inserted < 0) MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+            if (inserted) kh_val(libraries, k) = kh_size(libraries) - 1;
+            library = kh_val(libraries, k);
+        }
+        khiter_t k = kh_put(rg_ids, groups->ids, id, &inserted);
+        if (inserted < 0) MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+        if (inserted) kh_val(groups->ids, k) = (ReadGroupIds){kh_size(groups->ids) - 1, library};
+    }
+    kh_destroy(library_ids, libraries);
+    return groups;
+}
+
+int readGroupCount(const ReadGroups *groups) {
+    return kh_size(groups->ids);
+}
+
+void freeReadGroups(ReadGroups *groups) {
+    kh_destroy(rg_ids, groups->ids);
+    free(groups->header);
+    free(groups);
+}
+
+ReadGroupIds lookupReadGroup(const ReadGroups *groups, char *optionalFields) {
+    for (char *tag = optionalFields; *tag;) {
+        char *end = tag + strcspn(tag, "\t\r\n");
+        if (strncmp(tag, "RG:Z:", 5) == 0) {
+            char delimiter = *end;
+            *end = '\0';
+            khiter_t k = kh_get(rg_ids, groups->ids, tag + 5);
+            *end = delimiter;
+            if (k != kh_end(groups->ids)) return kh_val(groups->ids, k);
+            break;
+        }
+        if (*end != '\t') break;
+        tag = end + 1;
+    }
+    return (ReadGroupIds){-1, -1};
+}
 
 static int getLBname( char *tokenLine, char *lb_list[], int *lb_num) ;
 static int getChrname(char *tokenLine, char *chr_list[], int *chr_num) ;

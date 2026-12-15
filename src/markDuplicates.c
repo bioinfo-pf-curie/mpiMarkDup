@@ -31,9 +31,11 @@
  **/
 
 #define _GNU_SOURCE
+#include "memoryProfile.h"
 #include "markDuplicates.h"
 #include "createLBList.h"
 #include <malloc.h>
+#include <limits.h>
 #include <string.h>
 #include <math.h>
 
@@ -331,36 +333,30 @@ void fillUnclippedCoord(readInfo *read) {
  * @details read Qname should have the following format `identifier:lane:tile:x:y`.
  * @param[in, out] read a read
  * @return read physical location
- * @todo Here we just parse x and y field but it seems that lane and tile fields
- *       is also necessary.
  */
 
 coord computePhysicalLocation(readInfo *read) {
 
-    char *p = read->Qname + strlen(read->Qname) - 1;
-    // y
-    char *r = p;
-
-    while (isdigit(*p) && *p != ':') {
-        p--;
+    const char *name = read->Qname;
+    const char *end = name + strlen(name);
+    coord location = {0};
+    int *fields[] = {&location.y, &location.x};
+    for (size_t i = 0; i < 2; i++) {
+        const char *start = end;
+        while (start > name && isdigit((unsigned char)start[-1])) start--;
+        if (start == end || start == name || start[-1] != ':') return (coord){0};
+        for (const char *p = start; p < end; p++) {
+            int digit = *p - '0';
+            if (*fields[i] > (INT_MAX - digit) / 10) return (coord){0};
+            *fields[i] = *fields[i] * 10 + digit;
+        }
+        end = start - 1;
     }
-
-    char *y = strndup(p + 1, r - p);
-    // x
-    r = --p;
-
-    while (isdigit(*p) && *p != ':') {
-        p--;
-    }
-
-    char *x = strndup(p + 1, r - p);
-
-    read->physicalLocation.x = atoi(x);
-    read->physicalLocation.y = atoi(y);
-    coord physicalLocation = {.x = atoi(x), .y = atoi(y)};
-    free(x);
-    free(y);
-    return physicalLocation;
+    const char *tile = end;
+    while (tile > name && isdigit((unsigned char)tile[-1])) tile--;
+    if (tile != end && tile > name && tile[-1] == ':')
+        location.tilePrefixLength = end - name;
+    return location;
 }
 
 /**
@@ -383,7 +379,7 @@ readInfo *readParsing (char *sam_buff,
                         size_t *buffer_reads_offset_source,  
                         MPI_Comm comm,
 			CHTbl *htblref,
-	       		CHTbl *htblrg ) {
+                        const ReadGroups *groups ) {
 
 
     #define _read_token_tab(_p) (_p); do { char *tab = strchr((_p), '\t'); if (!tab) goto err_ret;  (_p) = tab + 1; } while (0)
@@ -392,7 +388,7 @@ readInfo *readParsing (char *sam_buff,
 
     int rank, num_proc;
     char *q = sam_buff;
-    char *tokenCar, *y, *z;
+    char *tokenCar;
     char *u;
     unsigned int readUnmapped;
     unsigned int mateUnmapped;
@@ -402,6 +398,11 @@ readInfo *readParsing (char *sam_buff,
     int i = 0;
     size_t score;
     readInfo *read = calloc(1, sizeof(readInfo));
+    if (!read) {
+        fprintf(stderr, "Unable to allocate SAM read metadata\n");
+        MPI_Abort(comm, MPI_ERR_NO_MEM);
+        abort();
+    }
    
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &num_proc);
@@ -608,17 +609,10 @@ readInfo *readParsing (char *sam_buff,
         }
     }
 
-    //now we search the RG tag like RG:Z:foo
-
-     y = strstr(q, "RG:Z:");
-     assert(y != NULL);
-     z = y + 5; //adress's position y + 3
-     while (*z && !isspace((unsigned char)*z)) z++;
-     tokenCar=strndup(y + 5, z - y - 5);
-     assert(tokenCar); 
-     read->readLb = chtbl_lookup(htblrg, tokenCar);
-     free(tokenCar); 
-
+    ReadGroupIds ids = lookupReadGroup(groups, q);
+    readUmi(read, q);
+    read->readGroup = ids.group;
+    read->readLb = ids.library;
 
     if (opticalDistance > 0) {
         read->physicalLocation = computePhysicalLocation(read);
@@ -630,33 +624,6 @@ readInfo *readParsing (char *sam_buff,
     read->mate_fingerprint = read2mateFP(read);
     assert(read->fingerprint);
 
-    //read->readLb = 0;
-    /*
-    //Now we search in the flag for LB name
-    while (getTokenTab(&q, &tokenCar)) {
-        if (strncmp(tokenCar, "LB:Z:", strlen("LB:Z:")) == 0) {
-            //fillReadLBValue(tokenCar, read);
-            char *lbName = getReadTagValue(tokenCar, "LB:Z:");
-
-            if (strcmp(lb->lbList[lb->lastLb], lbName) == 0) {
-                read->readLb = lb->lastLb;
-
-            } else {
-                for (i = 0; i < lb->lbNum; ++i) {
-                    if (strcmp(lb->lbList[i], lbName) == 0) {
-                        read->readLb = i;
-                    }
-                }
-            }
-
-            free(lbName);
-            free(tokenCar);
-            break;
-        }
-
-        free(tokenCar);
-    }*/
-    
     return read;
 
     err_ret:
@@ -699,7 +666,7 @@ int markMateDuplicateFlag(hashTable *htbl, readInfo *read, int d) {
 int areComparableForDuplicates(readInfo *pair1, readInfo *pair2, const int isPaired) {
 
     int areComparable = 0;
-    areComparable = pair1->readLb == pair2->readLb;
+    areComparable = pair1->readLb == pair2->readLb && compareUmis(pair1, pair2) == 0;
 
     if (areComparable == 1) {
         areComparable = pair1->readChromosome == pair2->readChromosome && pair1->unclippedCoordPos == pair2->unclippedCoordPos;
@@ -733,7 +700,11 @@ int areComparableForDuplicates(readInfo *pair1, readInfo *pair2, const int isPai
  */
 
 inline int closeEnough(readInfo *lhs, readInfo *rhs) {
-    return lhs != rhs && lhs->readLb == rhs->readLb && abs(lhs->physicalLocation.x - rhs->physicalLocation.x) <= opticalDistance && abs(lhs->physicalLocation.y - rhs->physicalLocation.y) <= opticalDistance;
+    coord a = lhs->physicalLocation, b = rhs->physicalLocation;
+    return lhs != rhs && lhs->readGroup >= 0 && lhs->readGroup == rhs->readGroup &&
+           a.tilePrefixLength && a.tilePrefixLength == b.tilePrefixLength &&
+           memcmp(lhs->Qname, rhs->Qname, a.tilePrefixLength) == 0 &&
+           abs(a.x - b.x) <= opticalDistance && abs(a.y - b.y) <= opticalDistance;
 }
 
 /**
@@ -820,13 +791,18 @@ void markDuplicatePairs(llist_t *cluster, hashTable *htbl, int *totalDuplica, in
         // in case phredscore are equals
         if (node->read->pairPhredScore == bestScore){        
 
-            // in tiebreak we use index of the read in the file after sorting
+            // Use the earlier index of either end, so both ranks select the
+            // same pair when mates are processed on different ranks.
             // 0 should never happend in this case
             //from markduplicate
             //https://github.com/broadinstitute/picard/blob/master/src/main/java/picard/sam/markduplicates/MarkDuplicates.java
             //line 1039
 
-            if ( best->indexAfterSort > node->read->indexAfterSort) {
+            size_t bestIndex = best->indexAfterSort < best->mateIndexAfterSort
+                                   ? best->indexAfterSort : best->mateIndexAfterSort;
+            size_t readIndex = node->read->indexAfterSort < node->read->mateIndexAfterSort
+                                   ? node->read->indexAfterSort : node->read->mateIndexAfterSort;
+            if (bestIndex > readIndex) {
                 best = node->read;
                 continue;
             }            
@@ -857,7 +833,9 @@ void markDuplicatePairs(llist_t *cluster, hashTable *htbl, int *totalDuplica, in
             }
 
             if (node->read->isOpticalDuplicate) {
-                (*totalOpticalDuplicate)++;
+                /* Both ranks classify a split pair. Count it where its first end lives. */
+                readInfo *first = (node->read->valueFlag & 64) ? node->read : mate;
+                if (!first->external) (*totalOpticalDuplicate)++;
             }
         }
     }
@@ -1051,6 +1029,7 @@ size_t getMateRankReadSizeBeforeBruck(llist_t *list, mateInfo **mates) {
         if (read->check_with_bruck == 1) {
 
             (*mates)[k].fingerprint = read->fingerprint;
+            (*mates)[k].umi = read->umi;
             (*mates)[k].readLb = read->readLb;
             (*mates)[k].mateRank = read->mate_rank;
             (*mates)[k].phredScore = read->phred_score;
@@ -1069,6 +1048,55 @@ size_t getMateRankReadSizeBeforeBruck(llist_t *list, mateInfo **mates) {
     }
 
     return k;
+}
+
+/* Use the same slot rotation and within-destination order as the mate
+ * metadata exchange. Newlines delimit variable-length SAM Z values. */
+void exchangeMateUmis(const mateInfo *mates, size_t count, readInfo **received,
+                      size_t receivedCount, MPI_Comm comm) {
+    int rank, ranks;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &ranks);
+    char **slots = calloc(ranks, sizeof(*slots));
+    size_t *sizes = calloc(ranks, sizeof(*sizes));
+    if (!slots || !sizes) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    size_t next = 0;
+    for (int dest = 0; dest < ranks; dest++) {
+        int slot = (2LL * rank - dest + ranks) % ranks;
+        size_t first = next;
+        size_t bytes = 0;
+        while (next < count && mates[next].mateRank == dest) {
+            size_t length = strlen(mates[next++].umi) + 1;
+            if (length >= SIZE_MAX - bytes) MPI_Abort(comm, MPI_ERR_COUNT);
+            bytes += length;
+        }
+        sizes[slot] = bytes;
+        slots[slot] = malloc(bytes + 1);
+        if (!slots[slot]) MPI_Abort(comm, MPI_ERR_NO_MEM);
+        char *out = slots[slot];
+        for (size_t i = first; i < next; i++) {
+            size_t length = strlen(mates[i].umi);
+            memcpy(out, mates[i].umi, length);
+            out += length;
+            *out++ = '\n';
+        }
+        *out = '\0';
+    }
+    bruck_reads(comm, rank, ranks, sizes, slots);
+    size_t index = 0;
+    for (int slot = 0; slot < ranks; slot++) {
+        char *state;
+        for (char *umi = strtok_r(slots[slot], "\n", &state); umi; umi = strtok_r(NULL, "\n", &state)) {
+            if (index >= receivedCount) MPI_Abort(comm, MPI_ERR_COUNT);
+            received[index]->umi = strdup(umi);
+            if (!received[index]->umi) MPI_Abort(comm, MPI_ERR_NO_MEM);
+            index++;
+        }
+        free(slots[slot]);
+    }
+    if (index != receivedCount) MPI_Abort(comm, MPI_ERR_COUNT);
+    free(slots);
+    free(sizes);
 }
 
 
@@ -1706,6 +1734,7 @@ void insertReadInList(llist_t *l, readInfo *read) {
  */
 
 readInfo *buildReadEnds(readInfo *read1, readInfo *read2, llist_t *readEndsList) {
+    checkMateUmis(read1, read2);
     //md_log_trace("read1=%s, read2=%s, read1->unclippedCoordPos=%zu, read1->coordMatePos=%zu, read2->unclippedCoordPos=%zu, read2->coordMatePos=%zu, read1->orientation=%d, read2->orientation=%d\n", read1->Qname, read2->Qname, read1->unclippedCoordPos, read1->coordMatePos, read2->unclippedCoordPos, read2->coordMatePos, read1->orientation, read2->orientation);
  
 
@@ -1858,7 +1887,7 @@ readInfo *buildReadEnds_v2(readInfo *mate, readInfo *read, llist_t *readEndsList
  */
 
 int parseLibraries( CHTbl *htblref,
-		    CHTbl *htblrg,
+		    const ReadGroups *groups,
 		    char *bufferReads, 
                     Interval *intervalByProc, 
                     llist_t *fragList, 
@@ -1887,8 +1916,18 @@ int parseLibraries( CHTbl *htblref,
      *  If read is unmapped the read in readArr will be NULL.
      * */
 
+    if (readNum > SIZE_MAX / sizeof(readInfo *)) {
+        fprintf(stderr, "Too many SAM records to allocate parsing arrays\n");
+        MPI_Abort(comm, MPI_ERR_NO_MEM);
+        abort();
+    }
     *readArr = malloc(readNum * sizeof(readInfo *));
     *samTokenLines = malloc(readNum * sizeof(char *));
+    if (!*readArr || !*samTokenLines) {
+        fprintf(stderr, "Unable to allocate SAM parsing arrays\n");
+        MPI_Abort(comm, MPI_ERR_NO_MEM);
+        abort();
+    }
 
     //size_t splitLineSize = (readNum / SPLIT_FACTOR) + 1, splitNumber = 1;
     khash_t(read)* hash = kh_init(read);
@@ -1898,12 +1937,27 @@ int parseLibraries( CHTbl *htblref,
     size_t readEndscall = 0;
     size_t counter = 0;
     while (*q) {
+        if (counter >= readNum) {
+            fprintf(stderr, "More SAM records than expected\n");
+            MPI_Abort(comm, MPI_ERR_OTHER);
+            abort();
+        }
         //progression = 100 * ((float)readCounter / readNum);
         char *tok;
 
-        // parse read
-        getLine(&q, &tok);
-        read = readParsing(tok, intervalByProc, readCounter, counter, reads_buffer_offset_source, comm, htblref, htblrg);
+        /* Borrow each line from bufferReads. Temporarily terminate it for
+         * parsing, then restore the newline for the later in-place rewrite. */
+        tok = q;
+        char *end = strchr(q, '\n');
+        if (!end) {
+            fprintf(stderr, "SAM record is missing its terminating newline\n");
+            MPI_Abort(comm, MPI_ERR_OTHER);
+            abort();
+        }
+        q = end + 1;
+        *end = '\0';
+        read = readParsing(tok, intervalByProc, readCounter, counter, reads_buffer_offset_source, comm, htblref, groups);
+        *end = '\n';
         counter++;
        
         /*	
@@ -1976,6 +2030,11 @@ int parseLibraries( CHTbl *htblref,
         }
 	*/
     }
+    if (counter != readNum) {
+        fprintf(stderr, "Fewer SAM records than expected\n");
+        MPI_Abort(comm, MPI_ERR_OTHER);
+        abort();
+    }
 
     kh_destroy(read, hash);
     //fprintf (stderr, "readEndscall = %zu \n", readEndscall);
@@ -1985,7 +2044,7 @@ int parseLibraries( CHTbl *htblref,
     //  md_log_debug("Ensure reads mate rank which are susceptible in multiple processes ...\n");
     //  ensureMateRank(*readArr, intervalByProc, readNum, comm);
 
-    free(bufferReads);
+    memory_profile("mark.parsed_input_retained");
     assert(readCounter - readIndex == readNum);
     return readCounter;
 }
@@ -2099,6 +2158,7 @@ char *writeBuff(char **samTokenLines, readInfo **readArr, size_t readNum) {
                 bufferSize += strlen(samTokenLines[j]) + 4;
             }
 
+            memory_profile("mark.before_output_grow");
             newBuff = realloc(newBuff, bufferSize * sizeof(char));
             newBuff[curSizeOfNewBuff] = '\0';
 
@@ -2121,7 +2181,85 @@ char *writeBuff(char **samTokenLines, readInfo **readArr, size_t readNum) {
         }
     }
 
+    memory_profile("mark.output_complete");
     return newBuff;
+}
+
+/* The mapped parser borrows its records from buffer. Rewrite backwards so
+ * expanding a flag never overwrites an unprocessed record. */
+static char *writeMappedBuff(char *buffer, char **lines, readInfo **reads,
+                             size_t count, MPI_Comm comm) {
+    size_t length = strlen(buffer), growth = 0;
+    size_t *offsets = malloc(count * sizeof(*offsets));
+    int shrink = 0;
+    if (!offsets) goto fail;
+    for (size_t i = 0; i < count; ++i) {
+        offsets[i] = (size_t)(lines[i] - buffer);
+        if (reads[i] && reads[i]->d) {
+            char *first = strchr(lines[i], '\t');
+            char *second = first ? strchr(first + 1, '\t') : NULL;
+            char flag[32];
+            if (!second) goto fail;
+            int n = snprintf(flag, sizeof(flag), "%u", reads[i]->valueFlag + 1024);
+            size_t old = (size_t)(second - first - 1);
+            if (n < 0 || (size_t)n >= sizeof(flag)) goto fail;
+            if ((size_t)n < old) shrink = 1;
+            else {
+                size_t delta = (size_t)n - old;
+                if (growth > SIZE_MAX - delta) goto fail;
+                growth += delta;
+            }
+        }
+    }
+    if (length == SIZE_MAX || growth > SIZE_MAX - length - 1) goto fail;
+    /* Unusual zero-padded flags can shrink. A separate destination avoids
+     * overwriting earlier source records in that case. */
+    char *dest = shrink ? malloc(length + growth + 1)
+                        : realloc(buffer, length + growth + 1);
+    if (!dest) goto fail;
+    if (shrink) {
+        size_t out = 0;
+        for (size_t i = 0; i < count; ++i) {
+            char *start = buffer + offsets[i];
+            size_t len = (i + 1 < count ? offsets[i + 1] : length) - offsets[i];
+            if (reads[i] && reads[i]->d) {
+                char *first = strchr(start, '\t'), *second = strchr(first + 1, '\t');
+                size_t prefix = (size_t)(first + 1 - start);
+                memcpy(dest + out, start, prefix); out += prefix;
+                out += (size_t)sprintf(dest + out, "%u", reads[i]->valueFlag + 1024);
+                size_t tail = len - (size_t)(second - start);
+                memcpy(dest + out, second, tail); out += tail;
+            } else { memcpy(dest + out, start, len); out += len; }
+        }
+        dest[out] = '\0';
+        free(buffer);
+    } else {
+        size_t out = length + growth;
+        dest[out] = '\0';
+        for (size_t i = count; i-- > 0;) {
+            size_t start = offsets[i], end = i + 1 < count ? offsets[i + 1] : length;
+            if (reads[i] && reads[i]->d) {
+                char *first = strchr(dest + start, '\t'), *second = strchr(first + 1, '\t');
+                size_t prefix = (size_t)(first + 1 - (dest + start));
+                size_t tail = end - (size_t)(second - dest);
+                char flag[32];
+                size_t n = (size_t)snprintf(flag, sizeof(flag), "%u", reads[i]->valueFlag + 1024);
+                out -= tail; memmove(dest + out, second, tail);
+                out -= n; memcpy(dest + out, flag, n);
+                out -= prefix; memmove(dest + out, dest + start, prefix);
+            } else {
+                size_t len = end - start;
+                out -= len; memmove(dest + out, dest + start, len);
+            }
+        }
+    }
+    free(offsets);
+    memory_profile("mark.output_complete");
+    return dest;
+fail:
+    fprintf(stderr, "Unable to allocate or rewrite mapped SAM records\n");
+    MPI_Abort(comm, MPI_ERR_NO_MEM);
+    abort();
 }
 
 /**
@@ -2294,6 +2432,7 @@ static size_t exchangeExternFrag(llist_t *fragList,
     readInfo **matesByProc;
     //int totalrecv = exchangeAndFillMate(&matesByProc, mates, numberOfExternalMate, comm);
     size_t totalrecv = exchangeAndFillMate_with_Bruck(&matesByProc, mates, numberOfExternalMate, comm);
+    if (umiTag) exchangeMateUmis(mates, numberOfExternalMate, matesByProc, totalrecv, comm);
     *receivedMates = matesByProc;
     md_log_rank_debug(rank, "[mpiMD][exchangeExternFrag] Received %zu mates, fragList size = %d\n", totalrecv, fragList->size);
 
@@ -2380,6 +2519,8 @@ static size_t exchangeExternFrag(llist_t *fragList,
 
 		              if (matesByProc[i]->fingerprint == fragMateFingerprint) {
 
+                        matesByProc[i]->readGroup = node->read->readGroup;
+                        matesByProc[i]->physicalLocation = node->read->physicalLocation;
                         buildReadEnds(matesByProc[i], node->read, readEndsList );    
 
                         insertReadInList(fragList, matesByProc[i]) ;
@@ -2435,7 +2576,7 @@ char *markDuplicate (char *bufferReads,
                     size_t readNum, 
                     char *header, 
                     CHTbl *htblref,
-		    CHTbl *htblrg,
+		    const ReadGroups *groups,
 		    MPI_Comm comm1, 
                     size_t *sam_reads_offset_source,
 		    skip_list *sl) {
@@ -2483,7 +2624,7 @@ char *markDuplicate (char *bufferReads,
     	char **samTokenLines = NULL;
     	
     	parseLibraries(htblref,
-		    htblrg,	
+                    groups,
 		    bufferReads, 
                     intervalByProc, 
                     fragList, 
@@ -2510,6 +2651,7 @@ char *markDuplicate (char *bufferReads,
     	shareHpAndConstructHtbl(htbl, readArrWithExternal, totalReadWithFictitiousMate, comm);
     	free(readArrWithExternal);
     	MPI_Barrier(comm);
+        memory_profile("mark.hash_ready");
     	md_log_debug("Perfect hash table is constructed %f seconds\n", MPI_Wtime() - timeStamp);
 
 
@@ -2573,7 +2715,8 @@ char *markDuplicate (char *bufferReads,
     	// the discordant reads
     	size_t j;
     	size_t count_disc = 0;
-    	int totalDiscDuplicates = 0;
+    	unsigned long long totalDiscDuplicates = 0;
+        unsigned long long localMarkedDuplicates = 0, totalMarkedDuplicates = 0;
     	/*
     	 for (k = 0; k < readNum  ; k++)
         fprintf(stderr, "[MARKDUP] rank = %d ::: sam_reads_offset_source[%zu] = %zu \n", rank, k, sam_reads_offset_source[k]);
@@ -2593,6 +2736,9 @@ char *markDuplicate (char *bufferReads,
 		      	count_disc++;
 	     		}
         	}
+            else if (readArr[j]->d) {
+                localMarkedDuplicates++;
+            }
     	}
 
     	//fprintf(stderr, "[MARKDUP] rank %d ::: SEARCH DISCORDANT IN = %f \n", rank, MPI_Wtime() - timeStamp);
@@ -2600,14 +2746,15 @@ char *markDuplicate (char *bufferReads,
     	MPI_Barrier(comm);
     	 md_log_info("Finish marking discordant duplicates in %f seconds\n",  MPI_Wtime() - timeStamp);
 
-    	MPI_Reduce(&count_disc, &totalDiscDuplicates, 1, MPI_INT, MPI_SUM, 0, comm);
-    	MPI_Reduce(&localDuplicates, &totalDuplicates, 1, MPI_INT, MPI_SUM, 0, comm);
+        unsigned long long localDiscDuplicates = count_disc;
+    	MPI_Reduce(&localDiscDuplicates, &totalDiscDuplicates, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, comm);
+    	MPI_Reduce(&localMarkedDuplicates, &totalMarkedDuplicates, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, comm);
     	MPI_Reduce(&localOpticalDuplicates, &totalOpticalDuplicates, 1, MPI_INT, MPI_SUM, 0, comm);
-    	md_log_info("Found %d duplicates ::: %d discordants duplicates ::: %d optical duplicates \n", totalDuplicates, totalDiscDuplicates, totalOpticalDuplicates);
+    	md_log_info("Found %llu duplicates ::: %llu discordants duplicates ::: %d optical duplicates \n", totalMarkedDuplicates, totalDiscDuplicates, totalOpticalDuplicates);
 
     	md_log_debug("Start to write marked buffer...\n");
     	timeStamp = MPI_Wtime();
-    	newBuff = writeBuff(samTokenLines, readArr, readNum);
+        newBuff = writeMappedBuff(bufferReads, samTokenLines, readArr, readNum, comm);
      	MPI_Barrier(comm);
     	md_log_debug("Finished to mark buffer in %f seconds\n", MPI_Wtime() - timeStamp);
     	md_log_debug("Free data structures ...\n");

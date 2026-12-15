@@ -41,6 +41,17 @@
 #define LBMAX 100
 #define CHRMAX 100
 
+typedef struct ReadGroups ReadGroups;
+typedef struct {
+    int group;
+    int library;
+} ReadGroupIds;
+
+ReadGroups *parseReadGroups(const char *header);
+int readGroupCount(const ReadGroups *groups);
+void freeReadGroups(ReadGroups *groups);
+ReadGroupIds lookupReadGroup(const ReadGroups *groups, char *optionalFields);
+
 typedef struct {
     char* chrList[CHRMAX];
     int chrNum;

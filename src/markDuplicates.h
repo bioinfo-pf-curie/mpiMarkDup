@@ -59,7 +59,7 @@ readInfo *readParsing (char *sam_buff,
                         size_t *buffer_offset_source,  
                         MPI_Comm comm,
 			CHTbl *htblref,
-			CHTbl *htblrg
+			const ReadGroups *groups
 			);
 
 void insertReadInList(llist_t *l, readInfo *read);
@@ -83,11 +83,12 @@ char* flag2string(int flagValue);
 Interval* gatherIntervalByProc(Interval interval, MPI_Comm comm);
 Interval getIntervalFromBuffer(char *bufferReads, size_t readNum);
 size_t getMateRankReadSizeBeforeBruck(llist_t *list, mateInfo **mates) ;
+void exchangeMateUmis(const mateInfo *mates, size_t count, readInfo **received, size_t receivedCount, MPI_Comm comm);
 int getPosFromLine(char *samLine);
 char* getReadTagValue(char *token, const char *tag);
 
 int parseLibraries(CHTbl *htblref,
-		   CHTbl *htblrg,
+		   const ReadGroups *groups,
 		    char *bufferReads, 
                     Interval *intervalByProc, 
                     llist_t *fragList, 
@@ -104,7 +105,7 @@ char *markDuplicate (char *bufferReads,
                     size_t readNum, 
                     char *header, 
 		    CHTbl *htblref,
-		    CHTbl *htblrg,
+		    const ReadGroups *groups,
                     MPI_Comm comm, 
                     size_t *buffer_read_offset_source,
 		    skip_list *list);

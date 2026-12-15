@@ -31,6 +31,7 @@
  **/
 
 #define _GNU_SOURCE
+#include "memoryProfile.h"
 
 #include "markDuplicatesDiscordant.h"
 #include "markDuplicates.h"
@@ -69,6 +70,7 @@ extern int opticalDistance;
  */
 
 readInfo *buildReadEndsDiscordant(readInfo *read1, readInfo *read2, llist_t *readEndsList, int case_insert) {
+    checkMateUmis(read1, read2);
     //md_log_trace("read1=%s, read2=%s, read1->unclippedCoordPos=%zu, read1->coordMatePos=%zu, read2->unclippedCoordPos=%zu, read2->coordMatePos=%zu, read1->orientation=%d, read2->orientation=%d\n", read1->Qname, read2->Qname, read1->unclippedCoordPos, read1->coordMatePos, read2->unclippedCoordPos, read2->coordMatePos, read1->orientation, read2->orientation);
 
     
@@ -159,7 +161,7 @@ size_t parseLibrariesDiscordant(char *bufferReads,
                                 size_t readNum, 
                                 size_t readIndex, 
                                 chrInfo *chr, 
-                                lbInfo *lb,
+                                const ReadGroups *groups,
                                 size_t *disc_offsets_source, 
                                 MPI_Comm comm) {
     int rank, num_proc;
@@ -196,7 +198,7 @@ size_t parseLibrariesDiscordant(char *bufferReads,
 
         // parse read
         getLine(&q, &tok);
-        read = readParsingDiscordant(tok, intervalByProc, readCounter, counter, chr, lb, disc_offsets_source, comm);
+        read = readParsingDiscordant(tok, intervalByProc, readCounter, counter, chr, groups, disc_offsets_source, comm);
         
         counter++;
 
@@ -284,6 +286,7 @@ size_t parseLibrariesDiscordant(char *bufferReads,
     //md_log_debug("Ensure reads mate rank which are susceptible in multiple processes ...\n");
     //ensureMateRank(*readArr, intervalByProc, readNum, comm);
 
+    memory_profile("discordant.parsed_before_input_free");
     free(bufferReads);
     assert(readCounter - readIndex == readNum);
     return readCounter;
@@ -308,7 +311,7 @@ readInfo *readParsingDiscordant (char *sam_buff,
                                 size_t readIndex,
                                 size_t counter, 
                                 chrInfo *chr, 
-                                lbInfo *lb,
+                                const ReadGroups *groups,
                                 size_t *disc_offsets_source,  
                                 MPI_Comm comm) {
 
@@ -536,31 +539,11 @@ readInfo *readParsingDiscordant (char *sam_buff,
 
     assert(read->fingerprint);
 
-    //Now we search in the flag for LB name
-    while (getTokenTab(&q, &tokenCar)) {
-        if (strncmp(tokenCar, "LB:Z:", strlen("LB:Z:")) == 0) {
-            //fillReadLBValue(tokenCar, read);
-            char *lbName = getReadTagValue(tokenCar, "LB:Z:");
+    ReadGroupIds ids = lookupReadGroup(groups, q);
+    readUmi(read, q);
+    read->readGroup = ids.group;
+    read->readLb = ids.library;
 
-            if (strcmp(lb->lbList[lb->lastLb], lbName) == 0) {
-                read->readLb = lb->lastLb;
-
-            } else {
-                for (i = 0; i < lb->lbNum; ++i) {
-                    if (strcmp(lb->lbList[i], lbName) == 0) {
-                        read->readLb = i;
-                    }
-                }
-            }
-
-            free(lbName);
-            free(tokenCar);
-            break;
-        }
-
-        free(tokenCar);
-    }
-    
     return read;
 }
 
@@ -599,6 +582,7 @@ size_t exchangeExternFragDiscordant(llist_t *fragList, llist_t *readEndsList,
     readInfo **matesByProc;
     //int totalrecv = exchangeAndFillMate(&matesByProc, mates, numberOfExternalMate, comm);
     size_t totalrecv = exchangeAndFillMate_with_Bruck_v2(&matesByProc, mates, numberOfExternalMate, comm);
+    if (umiTag) exchangeMateUmis(mates, numberOfExternalMate, matesByProc, totalrecv, comm);
     *receivedMates = matesByProc;
 
     md_log_rank_debug(rank, "[mpiMD][exchangeExternFragDiscordant] Received %zu mates, fragList size = %d\n", totalrecv, fragList->size);
@@ -652,6 +636,8 @@ size_t exchangeExternFragDiscordant(llist_t *fragList, llist_t *readEndsList,
 
 		              if (matesByProc[i]->fingerprint == fragMateFingerprint) {
 
+                        matesByProc[i]->readGroup = node->read->readGroup;
+                        matesByProc[i]->physicalLocation = node->read->physicalLocation;
                         buildReadEndsDiscordant(matesByProc[i], node->read, readEndsList, 1);
                         insertReadInList(fragList, matesByProc[i]) ;
                         matesByProc[i]->Qname = strdup(node->read->Qname);
@@ -805,9 +791,8 @@ char *markDuplicateDiscordant (char *bufferReads,
     		double timeStamp, timeStart = MPI_Wtime();
   
     		chrInfo chr;
-    		lbInfo lb;
+                ReadGroups *groups = parseReadGroups(header);
     		initChrInfo(&chr, header);
-    		initLbInfo(&lb, header);
 
     		if (chr.chrNum == 0) 
         		md_log_error("There isn't chromosome in the header, please check the input sam file.");
@@ -844,7 +829,7 @@ char *markDuplicateDiscordant (char *bufferReads,
                     readNum, 
                     readIndexOffset, 
                     &chr,  
-                    &lb, 
+                    groups,
                     disc_offsets_source,
                     comm);
     	
@@ -861,6 +846,7 @@ char *markDuplicateDiscordant (char *bufferReads,
     		shareHpAndConstructHtbl(htbl, readArrWithExternal, totalReadWithFictitiousMate, comm);
     		free(readArrWithExternal);
     
+                memory_profile("discordant.hash_ready");
     		md_log_debug("Perfect hash table is constructed %f seconds\n", MPI_Wtime() - timeStamp);
 
 
@@ -926,7 +912,7 @@ char *markDuplicateDiscordant (char *bufferReads,
     		if (disc_offsets_source)        free(disc_offsets_source);
 
     		freeChrInfo(&chr);
-    		freeLbInfo(&lb);
+                freeReadGroups(groups);
     		hashTableDestroy(htbl);
 
     		//md_set_log_comm(previousComm);

@@ -87,37 +87,39 @@ size_t hash_name(char *begin_name, char *end_name, int max)
  }
 
 void init_goff(MPI_File mpi_filed, unsigned int headerSize, size_t fsize, int numproc, size_t *goff) {
-
-
-    char *current_line = NULL;
-    MPI_Status status;
-    int i = 0;
-    size_t j = 0;
-
-    size_t lsize = fsize / numproc;
+    char buffer[4096];
+    size_t data_size = fsize - headerSize;
     goff[0] = headerSize;
-
-    for (i = 1; i < numproc; i++) {
-        goff[i] = lsize * i + headerSize;
-    }
-
     goff[numproc] = fsize;
 
-    for (i = 1; i < numproc; i++) {
-        current_line = (char *)calloc(1000, sizeof(char));
-        MPI_File_read_at(mpi_filed, (MPI_Offset)goff[i], current_line, 1000, MPI_CHAR, &status);
-        assert(strlen(current_line) != 0);
-        j = 0;
+    for (int i = 1; i < numproc; i++) {
+        size_t pos = headerSize + (data_size / numproc) * i
+                     + (data_size % numproc) * i / numproc;
 
-        while (j < fsize && current_line[j] != '\n') {
-            j++;
+        /* Boundaries can coincide at EOF or inside the same long record.
+         * Search in bounded chunks rather than assuming a 1000-byte line. */
+        while (pos < fsize) {
+            MPI_Status status;
+            size_t remaining = fsize - pos;
+            int request = remaining < sizeof(buffer) ? (int)remaining : (int)sizeof(buffer);
+            int received = 0;
+            int error = MPI_File_read_at(mpi_filed, (MPI_Offset)pos, buffer,
+                                         request, MPI_CHAR, &status);
+            if (error != MPI_SUCCESS) MPI_Abort(MPI_COMM_WORLD, error);
+            MPI_Get_count(&status, MPI_CHAR, &received);
+            if (received <= 0) {
+                pos = fsize;
+                break;
+            }
+            char *newline = memchr(buffer, '\n', (size_t)received);
+            if (newline) {
+                pos += (size_t)(newline - buffer) + 1;
+                break;
+            }
+            pos += (size_t)received;
         }
-
-        goff[i] += (j + 1);
-        free(current_line);
+        goff[i] = pos;
     }
-
-
 }
 
 
@@ -210,7 +212,6 @@ int parser_paired(char *localData, size_t size2compute, int rank, size_t start_o
 
                                                 reads[chr]->next = malloc(sizeof(Read));
                                                 reads[chr]->next->coord = coord;
-                                                reads[chr]->next->quality = quality;
                                                 reads[chr]->next->offset_source_file=offset_read_in_source_file;
                                                 reads[chr]->next->offset = lineSize;
                                                 reads[chr] = reads[chr]->next;
@@ -224,7 +225,6 @@ int parser_paired(char *localData, size_t size2compute, int rank, size_t start_o
 						
 						reads[nbchr - 2]->next = malloc(sizeof(Read));
                 				reads[nbchr - 2]->next->coord = coord;
-                				reads[nbchr - 2]->next->quality = quality;
                 				reads[nbchr - 2]->next->offset_source_file = offset_read_in_source_file;
                 				reads[nbchr - 2]->next->offset = lineSize;
                 				reads[nbchr - 2] = reads[nbchr - 2]->next;
@@ -232,7 +232,6 @@ int parser_paired(char *localData, size_t size2compute, int rank, size_t start_o
 
                                                 reads[chr]->next = malloc(sizeof(Read));
                                                 reads[chr]->next->coord = coord;
-                                                reads[chr]->next->quality = quality;
                                                 reads[chr]->next->offset_source_file=offset_read_in_source_file;
                                                 reads[chr]->next->offset = lineSize;
 						reads[chr] = reads[chr]->next;

@@ -34,9 +34,11 @@
 
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include "bam.h"
 #include <assert.h>
 #include <ctype.h>
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <time.h>
@@ -60,6 +62,9 @@
 #include "parallelBitonicSort2.h"
 #include "parallelBitonicSort3.h"
 #include "log.h"
+#include "mpiLargeTransfer.h"
+#include "memoryProfile.h"
+#include "reads.h"
 
 
 /*
@@ -96,8 +101,8 @@
 
 #define NB_PROC  "20" //number of threads for writing
 #define CB_NODES "12" //number of servers for writing
-#define CB_BLOCK_SIZE  "268435456" /* 256 MBytes - should match FS block size */
-#define CB_BUFFER_SIZE  "536870912" /* multiple of the block size by the number of proc*/
+#define CB_BLOCK_SIZE  "4194304" /* 4 MiB */
+#define CB_BUFFER_SIZE "16777216" /* 16 MiB per MPI-IO aggregator */
 #define DATA_SIEVING_READ "enable"
 
 /*
@@ -111,11 +116,61 @@
 
 static void usage(const char *);
 
+/* Stage this run's BAM files separately so old chromosome files cannot be
+ * mistaken for current output. All MPI writers share this directory. */
+static char *bam_staging_dir(const char *output, int rank) {
+    char *dir;
+    int length = asprintf(&dir, "%s/.mpimarkdup-XXXXXX", output);
+    if (length < 0) MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+    if (rank == 0 && !mkdtemp(dir)) {
+        perror(dir);
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+    MPI_Bcast(dir, length + 1, MPI_CHAR, 0, MPI_COMM_WORLD);
+    return dir;
+}
+
+static void publish_bam(const char *stage, const char *output, const char *name, int reference) {
+    char *bam, *destination, *index = NULL, *final_index = NULL;
+    if (asprintf(&bam, "%s/%s.bam", stage, name) < 0 ||
+        asprintf(&destination, "%s/%s.bam", output, name) < 0)
+        MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+
+    if (access(bam, F_OK) == 0) {
+        if (reference >= 0) {
+            if (asprintf(&index, "%s.csi", bam) < 0 ||
+                asprintf(&final_index, "%s.csi", destination) < 0)
+                MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+            bam_index_partition(bam, index, reference);
+        }
+        if (link(bam, destination) != 0) {
+            perror(destination);
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+        if (index && link(index, final_index) != 0) {
+            perror(final_index);
+            unlink(destination);
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+        if (unlink(bam) != 0 || (index && unlink(index) != 0)) {
+            perror(stage);
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+    } else if (errno != ENOENT) {
+        perror(bam);
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+    free(destination);
+    free(bam);
+    free(index);
+    free(final_index);
+}
+
 int opticalDistance;
 
 int main (int argc, char *argv[]) {
 
-    char *x, *y, *z, *xbuf, *hbuf, *chrNames[MAXNBCHR], *rgNames[MAXNBCHR];
+    char *x, *y, *z, *xbuf, *hbuf, *chrNames[MAXNBCHR];
     off_t hsiz;
     struct stat st;
 
@@ -123,13 +178,14 @@ int main (int argc, char *argv[]) {
     //MPI_File mpi_file_split_comm;
     MPI_Offset fileSize, unmapped_start;
     int num_proc, rank, fd;
-    int res, nbchr, nbrg,i;
+    int res, nbchr, i;
     int ierr, errorcode = MPI_ERR_OTHER;
     int g_rank, g_size;
     int split_rank, split_size; //after split communication we update the rank and the size
     int compression_level;
     //int paired = 0;
     char *file_name, *output_dir;
+    int bam_output = 0;
     char *header;
     unsigned int headerSize;
     unsigned char threshold;
@@ -143,14 +199,12 @@ int main (int argc, char *argv[]) {
     // variable for discordants
     //size_t total_reads_discordant = 0;
     
-    size_t *local_disc_duplicate_offset_source = malloc(1*sizeof(size_t));
     //total_disc_duplicate_offset_source = malloc(1*sizeof(size_t *));  //will hold the offset in the unsorted sam of the discordants reads
     
     size_t *all_disc_duplicate_offset_source =  NULL; //malloc(sizeof(size_t)); 
     
     size_t *total_disc_duplicates = calloc(1, sizeof(size_t));      
     //size_t *total_duplicate_number = calloc(1, sizeof(size_t));
-    size_t *local_disc_duplicate_number = calloc(1, sizeof(size_t));
     
     size_t discordantSize = 0;
 
@@ -166,7 +220,6 @@ int main (int argc, char *argv[]) {
     CHTbl ref_htbl;
 
     //Hash table containing rg
-    CHTbl rg_htbl;
 
     /* Set default values */
     compression_level = 3;
@@ -179,8 +232,11 @@ int main (int argc, char *argv[]) {
 
     /* Check command line */
     /* Check command line */
-    while ((i = getopt(argc, argv, "c:hnpq:d:v:")) != -1) { //retourne le prochain caractère d'option dans argv qui concorde le caractère dans optstring
+    while ((i = getopt(argc, argv, "bc:hnpq:d:u:v:")) != -1) {
         switch (i) {
+            case 'b':
+                bam_output = 1;
+                break;
             case 'c': /* Compression level */
                 compression_level = atoi(optarg); //convert stringArgument to an integer
                 break;
@@ -200,6 +256,15 @@ int main (int argc, char *argv[]) {
 
             case 'd':
                 opticalDistance = atoi(optarg);
+                break;
+
+            case 'u':
+                if (strlen(optarg) != 2 || !isalpha((unsigned char)optarg[0]) ||
+                    !isalnum((unsigned char)optarg[1])) {
+                    fprintf(stderr, "-u requires a two-character SAM tag, for example RX\n");
+                    return 1;
+                }
+                umiTag = optarg;
                 break;
 
             case 'v':
@@ -287,6 +352,10 @@ int main (int argc, char *argv[]) {
         fprintf(stderr, "Output directory : %s\n", output_dir);
     }
 
+    const char *final_dir = output_dir;
+    if (bam_output)
+        output_dir = bam_staging_dir(final_dir, rank);
+
     /* Process input file */
     fd = open(file_name, O_RDONLY, 0666);
     assert(fd != -1);
@@ -332,44 +401,18 @@ int main (int argc, char *argv[]) {
     hbuf = strndup(xbuf, hsiz);
 
 
-    //now see barcode
-    memset(rgNames, 0, sizeof(rgNames)); //all elements of rgNames is init 0
-    x = xbuf;
-    nbrg = 0;
-    
-    while (*x == '@') { //Every line that starts with "@" is part of the header
-        y = strchr(x, '\n');  //renvoie un pointeur sur la première occurrence du caractère c dans la chaîne s
-        z = x; //z pointe sur x, qui est dans un premier temps la première ligne du fichier
-        x = y + 1;
-        if (strncmp(z, "@RG", 3) != 0) continue;
-        /* Save read group names */
-        y = strstr(z, "ID:");  //finds the first occurence of RG: in the String z
-        assert(y != NULL);
-        z = y + 3; //adress's position y + 3
-        while (*z && !isspace((unsigned char)*z)) z++;
-        rgNames[nbrg++] = strndup(y + 3, z - y - 3); //recover only (z-y-3) of (y + 3)
-        assert(nbrg < MAXNBCHR - 2);
-    }
-
-    //init hash table for read group
-    if (chtbl_init(&rg_htbl, PRIME_TBLSIZ, hashpjw ) != 0)
-         return 1;
-
-    //populate hash table for read group
-    for(i = 0; i < (nbrg); i++){
-        if (chtbl_insert(&rg_htbl, rgNames[i], i)  != 0)
-        return 1;
-    }
+    ReadGroups *groups = parseReadGroups(hbuf);
 
     if (rank == 0) {
         fprintf(stderr, "The size of the file is %zu bytes\n", (size_t)st.st_size);
         fprintf(stderr, "Header has %d+2 references\n", nbchr - 2);
-	fprintf(stderr, "Header has %d read group\n", nbrg);
+	fprintf(stderr, "Header has %d read group\n", readGroupCount(groups));
     }
 
     int size_asp = asprintf(&header, "@HD\tVN:1.0\tSO:%s\n%s", sort_name, hbuf);
     assert(size_asp != -1);
 
+    if (bam_output) bam_init(header, chrNames, nbchr - 2);
     free(hbuf);
     assert(munmap(xbuf, (size_t)st.st_size) != -1);
     assert(close(fd) != -1);
@@ -396,7 +439,22 @@ int main (int argc, char *argv[]) {
     MPI_Info_set(finfo, "nb_proc", NB_PROC);
     MPI_Info_set(finfo, "cb_nodes", CB_NODES);
     MPI_Info_set(finfo, "cb_block_size", CB_BLOCK_SIZE);
-    MPI_Info_set(finfo, "cb_buffer_size", CB_BUFFER_SIZE);
+    const char *cb_buffer_size = getenv("MPIMARKDUP_MPI_CB_BUFFER_SIZE");
+    if (cb_buffer_size) {
+        char *end = NULL;
+        errno = 0;
+        unsigned long long bytes = strtoull(cb_buffer_size, &end, 10);
+        if (errno || !*cb_buffer_size || *cb_buffer_size == '-' || *end ||
+            bytes == 0 || bytes > INT_MAX) {
+            if (rank == 0)
+                fprintf(stderr, "MPIMARKDUP_MPI_CB_BUFFER_SIZE must be a positive byte count no greater than INT_MAX\n");
+            MPI_Abort(MPI_COMM_WORLD, MPI_ERR_INFO_VALUE);
+            exit(2);
+        }
+    } else {
+        cb_buffer_size = CB_BUFFER_SIZE;
+    }
+    MPI_Info_set(finfo, "cb_buffer_size", cb_buffer_size);
 
 
     //we open the input file
@@ -504,6 +562,8 @@ int main (int argc, char *argv[]) {
     assert(size_tmp == strlen(local_data));
 
     //fprintf(stderr, "%d (%.2lf)::::: *** FINISH PARSING FILE ***\n", rank, MPI_Wtime() - toc);
+    memory_profile("input.parsed");
+    set_local_input_length(size_tmp);
     md_log_rank_debug(rank, "Finished to parsing file in %2lf \n", MPI_Wtime() - toc);
 
     if (local_data_tmp) {
@@ -595,20 +655,6 @@ int main (int argc, char *argv[]) {
                 		//task: replace the broadcast with a sendrecieve
                 		MPI_Bcast( &chosen_rank, 1, MPI_INT, 0, MPI_COMM_WORLD);
 
-                		//we must chose which rank is going to split the communication
-                		if (((rank == chosen_rank) || rank == 0) && (chosen_rank != 0)) {
-                    			//the rank 0 will recieve the key_vec_to_send and colorvec_to_send
-                    			//first we exchange the size o
-                    			if (rank == chosen_rank) {
-                        			header = (char *)malloc((headerSize + 1) * sizeof(char));
-                        			MPI_Recv(header, headerSize + 1, MPI_CHAR, 0, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    			}
-
-                    			if (rank == 0) 	MPI_Send(header, headerSize + 1, MPI_CHAR, chosen_rank,  0, MPI_COMM_WORLD);
-                    		} else {
-                    			//we do nothing here
-                		}
-
                 		if (rank == chosen_rank) {
 
                     			int counter = 0;
@@ -652,6 +698,8 @@ int main (int argc, char *argv[]) {
                         			} // end for loop
                     			}// end if
                 		}// end if (rank == chosen_rank)
+
+                        free(localReadsNum_rank0);
 
                 		// we scatter the key and color vector
                 		// we create key and color variable for each job
@@ -705,7 +753,7 @@ int main (int argc, char *argv[]) {
                     			}
 
                     			time_count = MPI_Wtime();
-                    			MPI_Barrier(MPI_COMM_WORLD);
+                            MPI_Barrier(split_comm);
 					//fprintf(stderr, " rank %d ::: writeSam_unmapped \n", split_rank);
                     			writeSam_unmapped(
                         			split_rank,
@@ -730,7 +778,6 @@ int main (int argc, char *argv[]) {
                         			free(tmp_chr);
                     			}
 
-                    			free(localReadsNum_rank0);
 
                 		} else {
                     			// we do nothing
@@ -824,25 +871,6 @@ int main (int argc, char *argv[]) {
         //we broadcast the chosen rank
         //task: replace the broadcast with a sendrecieve
         MPI_Bcast( &chosen_rank, 1, MPI_INT, 0, MPI_COMM_WORLD);
-        MPI_Barrier(MPI_COMM_WORLD);
-
-        if (((rank == chosen_rank) || rank == 0) && (chosen_rank != 0)) {
-
-            //first we exchange the size o
-            if (rank == chosen_rank) {
-                header = malloc((headerSize + 1) * sizeof(char));
-                header[headerSize] = '\0';
-                MPI_Recv(header, headerSize + 1, MPI_CHAR, 0, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-            }
-
-            if (rank == 0) {
-                MPI_Send(header, headerSize + 1, MPI_CHAR, chosen_rank,  0, MPI_COMM_WORLD);
-            }
-
-        } else {
-            //we do nothing here
-        }
-
         MPI_Barrier(MPI_COMM_WORLD);
 
         if (rank == chosen_rank) {
@@ -1175,7 +1203,7 @@ int main (int argc, char *argv[]) {
 
                 time_count = MPI_Wtime();
 
-                ParallelBitonicSort2(
+                ParallelBitonicSort2Stable(
                     split_comm,
                     split_rank,
                     dimensions,
@@ -1889,7 +1917,8 @@ int main (int argc, char *argv[]) {
                     //of discordant duplicates 
                     //local_disc_duplicate_offset_source = malloc( total_reads_discordant * sizeof(size_t));
 
-                    local_disc_duplicate_offset_source = writeSam_discordant(
+                    size_t local_disc_duplicate_number = 0;
+                    size_t *local_disc_duplicate_offset_source = writeSam_discordant(
                                                             split_rank,
                                                             output_dir,
                                                             header,
@@ -1908,11 +1937,11 @@ int main (int argc, char *argv[]) {
                                                             local_data,
                                                             goff[rank],
                                                             first_local_readNum,
-                                                            local_disc_duplicate_number
+                                                            &local_disc_duplicate_number
                                                         );
 
                     /*
-                    for (size_t k = 0; k < local_disc_duplicate_number[0]; k++){
+                    for (size_t k = 0; k < local_disc_duplicate_number; k++){
                         fprintf(stderr, "[MPISORT] rank %d all dup disc offset = %zu  offset= %zu \n", split_rank, 
                                 k, local_disc_duplicate_offset_source[k]);
 
@@ -1926,7 +1955,7 @@ int main (int argc, char *argv[]) {
                     
                     size_t max_disc_duplicates = 0;
 
-                    MPI_Allreduce(local_disc_duplicate_number, 
+                    MPI_Allreduce(&local_disc_duplicate_number,
                                     total_disc_duplicates, 
                                     1, 
                                     MPI_LONG_LONG_INT, 
@@ -1935,7 +1964,7 @@ int main (int argc, char *argv[]) {
 
                     size_t *disc_dup_by_rank = malloc(num_proc * sizeof(size_t));
                         
-                    MPI_Allgather( local_disc_duplicate_number , 
+                    MPI_Allgather(&local_disc_duplicate_number,
                                         1, 
                                         MPI_LONG_LONG_INT,
                                         disc_dup_by_rank, 
@@ -1944,7 +1973,7 @@ int main (int argc, char *argv[]) {
                                         split_comm);
                     free(disc_dup_by_rank);
 
-                    MPI_Allreduce(local_disc_duplicate_number ,
+                    MPI_Allreduce(&local_disc_duplicate_number,
                                     &max_disc_duplicates, 
                                         1, 
                                         MPI_LONG_LONG_INT,
@@ -1953,12 +1982,14 @@ int main (int argc, char *argv[]) {
     
                     size_t *tmp_vec = calloc(max_disc_duplicates, sizeof(size_t));
 
-                    for ( j = 0; j < *local_disc_duplicate_number; j++) 
+                    for ( j = 0; j < local_disc_duplicate_number; j++)
                         tmp_vec[j] = local_disc_duplicate_offset_source[j];
 
 
 
-                    size_t tmp2 = max_disc_duplicates * split_size;
+                    if (max_disc_duplicates > SIZE_MAX / (size_t)split_size / sizeof(size_t))
+                        MPI_Abort(split_comm, MPI_ERR_COUNT);
+                    size_t tmp2 = max_disc_duplicates * (size_t)split_size;
 
                     md_log_debug("rank %d total disc offset= %zu \n", rank, *total_disc_duplicates);
                     
@@ -1967,13 +1998,9 @@ int main (int argc, char *argv[]) {
                     //double timeStamp = MPI_Wtime();
                     MPI_Barrier(split_comm);
                         
-                    MPI_Allgather( tmp_vec, 
-                                max_disc_duplicates, 
-                                MPI_LONG_LONG_INT,
-                                tmp_vec2, 
-                                max_disc_duplicates,
-                                MPI_LONG_LONG_INT,
-                                split_comm);
+                    int gather_error = mpi_allgather_size_t_large(tmp_vec, max_disc_duplicates,
+                                                                   tmp_vec2, split_comm);
+                    if (gather_error != MPI_SUCCESS) MPI_Abort(split_comm, gather_error);
                                             
                     MPI_Barrier(split_comm);
         
@@ -1994,18 +2021,9 @@ int main (int argc, char *argv[]) {
                     }
                     */
 
-		    // we create a skip list
-		    time_count = MPI_Wtime();
-
-		    for (j = 0; j < *total_disc_duplicates; j++) 
-        			Insert(&sl,all_disc_duplicate_offset_source[j]);
-
-
-		    //fprintf(stderr, "SKIPLIST TIME TO CREATE %f \n", MPI_Wtime() - time_count);		    
                     free(tmp_vec);
                     free(tmp_vec2);
                     free(local_disc_duplicate_offset_source);
-                    free(local_disc_duplicate_number);
 
                 }
                 else{
@@ -2018,7 +2036,7 @@ int main (int argc, char *argv[]) {
                         output_dir,
                         header,
 			&ref_htbl,
-			&rg_htbl,
+			groups,
                         local_readNum,
                         chrNames[i],
                         split_size,
@@ -2062,9 +2080,10 @@ int main (int argc, char *argv[]) {
                  *
                  */
 
-                if (i == nbchr - 1){
+                if (i == nbchr - 2){
 
-                    local_disc_duplicate_offset_source = parallel_sort_any_dim_discordant(
+                    size_t local_disc_duplicate_number = 0;
+                    size_t *local_disc_duplicate_offset_source = parallel_sort_any_dim_discordant(
                                                                     dimensions,                 //dimension for parabitonic
                                                                     local_readNum,
                                                                     split_rank,
@@ -2083,7 +2102,7 @@ int main (int argc, char *argv[]) {
                                                                     headerSize,
                                                                     header,
                                                                     chrNames[i],
-                                                                    local_disc_duplicate_number
+                                                                    &local_disc_duplicate_number
                                                                     );
                     /*
                         Now we exchange every local_disc_duplicate_offset_source
@@ -2093,7 +2112,7 @@ int main (int argc, char *argv[]) {
                     
                     size_t max_disc_duplicates = 0;
 
-                    MPI_Allreduce(local_disc_duplicate_number, 
+                    MPI_Allreduce(&local_disc_duplicate_number,
                                     total_disc_duplicates, 
                                     1, 
                                     MPI_LONG_LONG_INT, 
@@ -2102,7 +2121,7 @@ int main (int argc, char *argv[]) {
 
                     size_t *disc_dup_by_rank = malloc(num_proc * sizeof(size_t));
                         
-                    MPI_Allgather( local_disc_duplicate_number , 
+                    MPI_Allgather(&local_disc_duplicate_number,
                                         1, 
                                         MPI_LONG_LONG_INT,
                                         disc_dup_by_rank, 
@@ -2111,7 +2130,7 @@ int main (int argc, char *argv[]) {
                                         split_comm);
                     free(disc_dup_by_rank);
 
-                    MPI_Allreduce(local_disc_duplicate_number ,
+                    MPI_Allreduce(&local_disc_duplicate_number,
                                     &max_disc_duplicates, 
                                         1, 
                                         MPI_LONG_LONG_INT,
@@ -2120,12 +2139,14 @@ int main (int argc, char *argv[]) {
     
                     size_t *tmp_vec = calloc(max_disc_duplicates, sizeof(size_t));
 
-                    for ( j = 0; j < *local_disc_duplicate_number; j++) 
+                    for ( j = 0; j < local_disc_duplicate_number; j++)
                         tmp_vec[j] = local_disc_duplicate_offset_source[j];
 
 
 
-                    size_t tmp2 = max_disc_duplicates * split_size;
+                    if (max_disc_duplicates > SIZE_MAX / (size_t)split_size / sizeof(size_t))
+                        MPI_Abort(split_comm, MPI_ERR_COUNT);
+                    size_t tmp2 = max_disc_duplicates * (size_t)split_size;
 
                     md_log_debug("rank %d total disc offset= %zu \n", rank, *total_disc_duplicates);
                     
@@ -2134,13 +2155,9 @@ int main (int argc, char *argv[]) {
                     //double timeStamp = MPI_Wtime();
                     MPI_Barrier(split_comm);
                         
-                    MPI_Allgather( tmp_vec, 
-                                max_disc_duplicates, 
-                                MPI_LONG_LONG_INT,
-                                tmp_vec2, 
-                                max_disc_duplicates,
-                                MPI_LONG_LONG_INT,
-                                split_comm);
+                    int gather_error = mpi_allgather_size_t_large(tmp_vec, max_disc_duplicates,
+                                                                   tmp_vec2, split_comm);
+                    if (gather_error != MPI_SUCCESS) MPI_Abort(split_comm, gather_error);
                                             
                     MPI_Barrier(split_comm);
         
@@ -2154,16 +2171,9 @@ int main (int argc, char *argv[]) {
                         }
                     }
                     
-                    for ( j = 0; j < ind; j++) {
-                        //disc_dup_offset_source[0][j] = disc_dup_offset_source_tmp[j];
-                        if ( rank == 0 )
-                            fprintf(stderr, " TRACE 1 tmp_vec2[%zu] =%zu \n", j, all_disc_duplicate_offset_source[j]);
-                    }
-        
                     free(tmp_vec);
                     free(tmp_vec2);
                     free(local_disc_duplicate_offset_source);
-                    free(local_disc_duplicate_number);
 
                 }
                 else {
@@ -2187,10 +2197,8 @@ int main (int argc, char *argv[]) {
                                             headerSize,
                                             header,
 					    &ref_htbl,
-					    &rg_htbl,
+					    groups,
                                             chrNames[i],
-                                            all_disc_duplicate_offset_source,
-                                            total_disc_duplicates,
 					    &sl
                                             );
                 }
@@ -2205,6 +2213,26 @@ int main (int argc, char *argv[]) {
 
         //we put a barrier before freeing pointers
         MPI_Barrier(MPI_COMM_WORLD);
+        /* Chromosome communicators may include ranks that had no discordant
+         * reads, so publish duplicate offsets to every rank before continuing. */
+        if (i == nbchr - 2) {
+            MPI_Bcast(total_disc_duplicates, 1, MPI_LONG_LONG_INT, chosen_rank, MPI_COMM_WORLD);
+            if (local_color != 0)
+                all_disc_duplicate_offset_source = calloc(*total_disc_duplicates, sizeof(size_t));
+            for (size_t offset = 0; offset < *total_disc_duplicates; ) {
+                size_t remaining = *total_disc_duplicates - offset;
+                int count = remaining > INT_MAX ? INT_MAX : (int)remaining;
+                MPI_Bcast(all_disc_duplicate_offset_source + offset, count,
+                          MPI_LONG_LONG_INT, chosen_rank, MPI_COMM_WORLD);
+                offset += (size_t)count;
+            }
+            for (j = 0; j < *total_disc_duplicates; j++) {
+                if (Insert(&sl, all_disc_duplicate_offset_source[j]) != SUCCESS) {
+                    fprintf(stderr, "Too many discordant duplicate offsets for skip list\n");
+                    MPI_Abort(MPI_COMM_WORLD, 1);
+                }
+            }
+        }
 
         //we free the file pointer
         //if  (file_pointer_to_free) {
@@ -2256,13 +2284,25 @@ int main (int argc, char *argv[]) {
 
     Destroy(&sl);
 
+    if (bam_output) {
+        for (i = rank; i < nbchr; i += num_proc)
+            publish_bam(output_dir, final_dir, chrNames[i],
+                        parse_mode == MODE_OFFSET && i < nbchr - 2 ? i : -1);
+        bam_destroy();
+        MPI_Barrier(MPI_COMM_WORLD);
+        if (rank == 0 && rmdir(output_dir) != 0) {
+            perror(output_dir);
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+        free(output_dir);
+    }
+
     for ( i = 0; i < nbchr; i++) free(chrNames[i]);
-    for ( i = 0; i < nbrg; i++) free(rgNames[i]);
 
     free(reads); //ok
     free(readNumberByChr); //ok
     chtbl_destroy(&ref_htbl);
-    chtbl_destroy(&rg_htbl);
+    freeReadGroups(groups);
     res = MPI_Finalize();
     assert(res == MPI_SUCCESS);
 
@@ -2279,11 +2319,14 @@ static void usage(const char *prg) {
             "\n\tTOTAL_PROC tells how many cores will be used by MPI to parallelize the computation.\n"
             "\tIt should be a power of 2.\n"
             "\noptions:\n"
+            "\n\t-b   output native BAM files, with CSI indexes for coordinate-sorted chromosomes.\n"
             "\n\t-q INTEGER\n"
             "\t     filters the reads according to their quality. Reads quality under the\n"
             "\t     threshold are ignored in the sorting results. Default is 0 (all reads are kept).\n"
             "\n\t-d INTEGER\n"
             "\t     is the optical distance for duplicates (default is 0).\n"
+            "\n\t-u TAG\n"
+            "\t     requires exact UMI matches from TAG:Z: (e.g. -u RX); off by default.\n"
             "\n\t-v INTEGER\n"
             "\t     is the level of verbosity\n"
             "\t     0 is OFF, 1 is ERROR, 2 is WARNING, 3 INFO (default), 4 is DEBUG, 5 TRACE\n"

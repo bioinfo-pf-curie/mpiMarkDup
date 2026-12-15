@@ -7,7 +7,7 @@ Stage: build
 
 %post
     apt-get update
-    apt-get install -y git automake openmpi-common libopenmpi-dev make zlib1g-dev libssl-dev
+    apt-get install -y git automake openmpi-common libopenmpi-dev make zlib1g-dev
     git clone https://github.com/bioinfo-pf-curie/mpiMarkDup.git
     cd mpiMarkDup
     git checkout devel
@@ -27,7 +27,7 @@ Stage: final
 
 %post
     apt-get update
-    apt-get install -y libopenmpi-dev libssl-dev
+    apt-get install -y libopenmpi-dev
     apt-get clean
 
 %environment

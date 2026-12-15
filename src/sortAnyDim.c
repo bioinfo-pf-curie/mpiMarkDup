@@ -54,7 +54,48 @@
 #include "mpiSortUtils.h"
 
 #include "log.h"
+#include "sortAnyDim.h"
+#include "mpiLargeTransfer.h"
 
+/* The point-to-point calls in this file exchange contiguous arrays with
+ * matching counts and do not inspect receive status counts. */
+#define MPI_Send mpi_send_large
+#define MPI_Recv mpi_recv_large
+
+typedef struct {
+	size_t offset;
+	size_t index;
+} source_order_entry;
+
+static int compare_source_order(const void *left, const void *right) {
+	const source_order_entry *a = left, *b = right;
+	if (a->offset != b->offset)
+		return a->offset < b->offset ? -1 : 1;
+	return (a->index > b->index) - (a->index < b->index);
+}
+
+static void stabilize_coordinate_ties(size_t count, const size_t *coordinates,
+                                      size_t *indices, const size_t *offsets) {
+	for (size_t start = 0; start < count; ) {
+		size_t end = start + 1;
+		while (end < count && coordinates[end] == coordinates[start])
+			end++;
+		size_t length = end - start;
+		if (length > 1) {
+			source_order_entry *entries = malloc(length * sizeof(*entries));
+			assert(entries);
+			for (size_t n = 0; n < length; n++) {
+				entries[n].index = indices[start + n];
+				entries[n].offset = offsets[entries[n].index];
+			}
+			qsort(entries, length, sizeof(*entries), compare_source_order);
+			for (size_t n = 0; n < length; n++)
+				indices[start + n] = entries[n].index;
+			free(entries);
+		}
+		start = end;
+	}
+}
 
 size_t *parallel_sort_any_dim_discordant(
 		int dimensions,
@@ -619,6 +660,9 @@ size_t *parallel_sort_any_dim_discordant(
 	if (split_rank == chosen_split_rank){
 
 		size_t k;
+		/* Preserve original read order across equal discordant coordinates. */
+		stabilize_coordinate_ties(total_num_read, all_reads_coordinates_sorted,
+		                          all_reads_coordinates_index, all_offsets_sources);
 		//we reorder all_reads_sizes
 		all_reads_size_sorted 		= malloc(sizeof(int) * total_num_read);
 		all_reads_rank_sorted		= malloc(sizeof(int) * total_num_read);
@@ -786,7 +830,7 @@ void parallel_sort_any_dim(
 		size_t headerSize,
 		char* header,
 		CHTbl *htblref,
-		CHTbl *htblrg,
+		const ReadGroups *groups,
 		char *chrNames,
 		skip_list *list){
 
@@ -1331,6 +1375,9 @@ void parallel_sort_any_dim(
 	if (split_rank == chosen_split_rank){
 
 		size_t k;
+		/* Bitonic sorting does not preserve input order for equal coordinates. */
+		stabilize_coordinate_ties(total_num_read, all_reads_coordinates_sorted,
+		                          all_reads_coordinates_index, all_offsets_sources);
 		//we reorder all_reads_sizes
 		all_reads_size_sorted 		= malloc(sizeof(int) * total_num_read);
 		all_reads_rank_sorted		= malloc(sizeof(int) * total_num_read);
@@ -1454,7 +1501,7 @@ void parallel_sort_any_dim(
 			output_dir,
 			header,
 			htblref,
-			htblrg,
+			groups,
 			local_readNum,
 			total_reads_by_chr,
 			chrNames,

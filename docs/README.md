@@ -5,6 +5,7 @@
 * [Usage](#usage)
     * [Input](#input)
     * [Options](#options)
+    * [UMI-aware duplicate marking](#umi-aware-duplicate-marking)
     * [Output](#output)
 * [Informatic resources](#informatic-resources)
     * [Memory](#memory)
@@ -60,8 +61,10 @@ A SAM file produced by an aligner (such as [BWA](https://github.com/lh3/bwa)) wi
 
 ### Options
 
+* `-b` writes BAM instead of BGZF-compressed SAM, using the bundled BGZF implementation.
 * `-q INTEGER` filters the reads according to their quality. Reads quality under the threshold are ignored in the sorting results. Default is 0 (all reads are kept).
 * `-d INTEGER` is the optical distance for duplicates.
+* `-u TAG` enables [UMI-aware duplicate marking](#umi-aware-duplicate-marking) using the specified two-character SAM tag. The default is to ignore UMIs.
 * `-v INTEGER` is the level of the verbose:
 
 	- 0 is `LOG_OFF`
@@ -71,6 +74,32 @@ A SAM file produced by an aligner (such as [BWA](https://github.com/lh3/bwa)) wi
 	- 4 is `LOG_DEBUG`
 	- 5 is `LOG_TRACE` 
 
+### UMI-aware duplicate marking
+
+A unique molecular identifier (UMI) labels a molecule before amplification.
+If two pairs have the same library and fragment endpoints but carry `RX:Z:AAAA`
+and `RX:Z:AAAT`, `-u RX` keeps them in separate duplicate groups. If both carry
+`RX:Z:AAAA`, the usual duplicate-scoring rules choose which pair to keep.
+Matching barcodes alone do not make reads at different endpoints duplicates.
+
+```sh
+mkdir -p marked
+mpirun -n 4 mpiMarkDup input.sam marked -u RX
+```
+
+Pass the **tag name**, not its value. Use `-u RX` for `RX:Z:AAAA`, or `-u UB`
+if your pipeline stores the barcode in `UB:Z:AAAA`. Every alignment considered
+for marking must carry a nonempty string (`Z`) value in that tag, and both
+mates must carry the same value. A missing, empty, wrong-type, or inconsistent
+mate tag stops the run. For untagged input, omit `-u`.
+
+Matching is exact and case-sensitive, including separators in dual UMIs:
+`AC-GT` and `GT-AC` are different. mpiMarkDup does not correct barcode
+sequencing errors or generate consensus reads. It preserves the input tags
+and uses the standard SAM duplicate flag (`0x400`) on marked alignments,
+including discordant pairs. Optical-distance checking (`-d`) can be used
+within UMI groups.
+
 ### Output
 
 The output consists of gz files:
@@ -79,6 +108,19 @@ The output consists of gz files:
 * one for unmapped reads (unmapped.gz): unmapped reads are reads without coordinates on any chromosome
 
 Only discordant and chromosome files are marked.
+
+With `-b`, the MPI ranks encode marked records directly into `.bam` partitions.
+mpiMarkDup then indexes the coordinate-sorted chromosome BAMs (e.g.
+`chr1.bam.csi`) before publishing them in the output directory. Neither
+samtools nor HTSlib is needed. Use a fresh output directory; existing BAMs
+will not be overwritten.
+Query-name-sorted (`-n`), discordant and unmapped outputs are not indexed.
+
+```sh
+mkdir marked
+mpirun -n 4 mpiMarkDup -b input.sam marked
+samtools idxstats marked/chr1.bam
+```
 
 To index the SAM:
 `tabix -p sam chr11.gz`
@@ -95,6 +137,16 @@ To uncompress:
 ### Memory
 
 Like for the sorting the total memory used during the marking is around two times the size of the SAM file.
+Actual memory use depends on the data, rank distribution, and MPI-IO implementation;
+this is an estimate, not a limit. The MPI-IO collective buffer hint defaults
+to 16 MiB per aggregator. Set `MPIMARKDUP_MPI_CB_BUFFER_SIZE` to a positive
+byte count (up to `INT_MAX`) to tune it; an MPI implementation may ignore the
+hint, and larger values can increase memory use.
+
+On Linux, set `MPIMARKDUP_MEMORY_PROFILE=1` to emit per-rank stage memory
+snapshots to stderr. See [functional tests](../functional-tests/README.md)
+for the fields and limitations of these measurements.
+
 For example, to sort a 1.3TB SAM file (such as the [NA24631](ftp://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data/ChineseTrio/HG005_NA24631_son/HG005_NA24631_son_HiSeq_300x/NHGRI_Illumina300X_Chinesetrio_novoalign_bams/) from [GIAB](https://github.com/genome-in-a-bottle/about_GIAB) which is a 300X Whole Genome (2x150-base) paired reads that we aligned with [mpiBWA](https://github.com/bioinfo-pf-curie/mpiBWA)), 2.6 TB of memory are required and splitted over 512 MPI workers (i.e. cores) that corresponds to 5 Gb of memory per core.
 
 The NA24631 sample is available here:
@@ -175,7 +227,7 @@ We don't recommend to use MPI with [NFS](https://en.wikipedia.org/wiki/Network_F
 
 Firstly, the program sorts the reads by genome position and extract discordant and unmapped (end and mate) reads with the same method described in [mpiSORT](https://github.com/bioinfo-pf-curie/mpiSORT).
 
-Secondly, the program marks the duplicated reads for each chromosome and discordant reads according to Picard Markduplicate method. The discordant and unmapped reds are not marked. To limit memory overhead, we build a distributed perfect hash table (see [perfectHash.c](../src/perfectHash.c) for details) for fragment list and end list. This way the memory usage is under the memory usage of [mpiSORT](https://github.com/bioinfo-pf-curie/mpiSORT).
+The program then marks duplicates for each chromosome, including discordant pairs. Unmapped reads are not marked. With `-u TAG`, exact barcode equality is an additional condition for marking. A distributed perfect hash table (see [perfectHash.c](../src/perfectHash.c)) supports mate lookup across ranks.
 
 Finally, each chromosome is marked and compressed with bgzf and written down in the output folder.
 
@@ -187,5 +239,4 @@ If the number of cpu differs, then the reproducibility is not garanted. Indeed, 
 This problem does not impact the results in the downstream analysis.
 
 In conclusion when you test reproducibility always take the same number of cpu.
-
 
