@@ -128,6 +128,37 @@ static inline int mpi_file_write_bytes_large(MPI_File file, const void *buffer, 
     return MPI_SUCCESS;
 }
 
+/* The communicator root writes the header; rank data follows in rank order. */
+static inline MPI_Offset mpi_rank_write_offset(size_t size, int header_size,
+                                              MPI_Comm comm) {
+    int rank, ranks;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &ranks);
+    MPI_Offset local_size = (MPI_Offset)size;
+    if (local_size < 0 || (uintmax_t)local_size != size)
+        MPI_Abort(comm, MPI_ERR_COUNT);
+
+    MPI_Offset *offsets = NULL;
+    if (rank == 0) {
+        offsets = calloc((size_t)ranks, sizeof(*offsets));
+        if (!offsets) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    }
+    MPI_Gather(&local_size, 1, MPI_OFFSET, offsets, 1, MPI_OFFSET, 0, comm);
+    if (rank == 0) {
+        MPI_Offset next = header_size;
+        for (int i = 0; i < ranks; ++i) {
+            MPI_Offset length = offsets[i];
+            offsets[i] = next;
+            if (__builtin_add_overflow(next, length, &next))
+                MPI_Abort(comm, MPI_ERR_COUNT);
+        }
+    }
+    MPI_Offset offset;
+    MPI_Scatter(offsets, 1, MPI_OFFSET, &offset, 1, MPI_OFFSET, 0, comm);
+    free(offsets);
+    return offset;
+}
+
 /* Every rank must participate in each collective round, including ranks
  * whose local buffer has already been completely written. */
 static inline int mpi_file_write_all_bytes_large(MPI_File file, const void *buffer,

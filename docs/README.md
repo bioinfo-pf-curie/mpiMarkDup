@@ -61,6 +61,7 @@ A SAM file produced by an aligner (such as [BWA](https://github.com/lh3/bwa)) wi
 
 ### Options
 
+* `-b` writes BAM instead of BGZF-compressed SAM, using the bundled BGZF implementation.
 * `-q INTEGER` filters the reads according to their quality. Reads quality under the threshold are ignored in the sorting results. Default is 0 (all reads are kept).
 * `-d INTEGER` is the optical distance for duplicates.
 * `-u TAG` enables [UMI-aware duplicate marking](#umi-aware-duplicate-marking) using the specified two-character SAM tag. The default is to ignore UMIs.
@@ -107,6 +108,19 @@ The output consists of gz files:
 * one for unmapped reads (unmapped.gz): unmapped reads are reads without coordinates on any chromosome
 
 Only discordant and chromosome files are marked.
+
+With `-b`, the MPI ranks encode marked records directly into `.bam` partitions.
+mpiMarkDup then indexes the coordinate-sorted chromosome BAMs (e.g.
+`chr1.bam.csi`) before publishing them in the output directory. Neither
+samtools nor HTSlib is needed. Use a fresh output directory; existing BAMs
+will not be overwritten.
+Query-name-sorted (`-n`), discordant and unmapped outputs are not indexed.
+
+```sh
+mkdir marked
+mpirun -n 4 mpiMarkDup -b input.sam marked
+samtools idxstats marked/chr1.bam
+```
 
 To index the SAM:
 `tabix -p sam chr11.gz`

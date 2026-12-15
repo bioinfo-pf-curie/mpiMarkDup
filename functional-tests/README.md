@@ -37,6 +37,10 @@ expected counts and records using only mpiMarkDup and MPI.
 Set `MPIMARKDUP`, `MPIRUN`, `SAMTOOLS`, or `PICARD` to executable paths if
 they are not in `PATH`. Set `TMPDIR` to choose where temporary files go.
 
+`python3 functional-tests/test_native_bam.py` verifies native BAM and CSI
+output at 1, 2, 4 and 8 ranks. It uses samtools as an independent reader and
+indexer, and blocks mpiMarkDup from invoking it.
+
 On Linux, set `MPIMARKDUP_MEMORY_PROFILE=1` to emit per-rank `MEMPROFILE`
 lines on stderr. They include the stage, current RSS, peak RSS and data
 segment size from `/proc/self/status`, in KiB. Measurements are snapshots,

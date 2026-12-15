@@ -34,6 +34,7 @@
 #include "compat.h"
 
 #include "write.h"
+#include "bam.h"
 #include "bgzf.h"
 #include "bgzf.c"
 #include "mpiSortUtils.h"
@@ -136,37 +137,6 @@ static void compress_marked_blocks(const char *input, size_t remaining, int leve
     }
     free(block.uncompressed_block);
     free(block.compressed_block);
-}
-
-/* The communicator root writes the header; rank data follows in rank order. */
-static MPI_Offset marked_write_offset(size_t compressed_size, int header_size,
-                                      MPI_Comm comm) {
-    int rank, ranks;
-    MPI_Comm_rank(comm, &rank);
-    MPI_Comm_size(comm, &ranks);
-    MPI_Offset local_size = (MPI_Offset)compressed_size;
-    if (local_size < 0 || (uintmax_t)local_size != compressed_size)
-        MPI_Abort(comm, MPI_ERR_COUNT);
-
-    MPI_Offset *offsets = NULL;
-    if (rank == 0) {
-        offsets = calloc((size_t)ranks, sizeof(*offsets));
-        if (!offsets) MPI_Abort(comm, MPI_ERR_NO_MEM);
-    }
-    MPI_Gather(&local_size, 1, MPI_OFFSET, offsets, 1, MPI_OFFSET, 0, comm);
-    if (rank == 0) {
-        MPI_Offset next = header_size;
-        for (int i = 0; i < ranks; ++i) {
-            MPI_Offset length = offsets[i];
-            offsets[i] = next;
-            if (__builtin_add_overflow(next, length, &next))
-                MPI_Abort(comm, MPI_ERR_COUNT);
-        }
-    }
-    MPI_Offset offset;
-    MPI_Scatter(offsets, 1, MPI_OFFSET, &offset, 1, MPI_OFFSET, 0, comm);
-    free(offsets);
-    return offset;
 }
 
 /* MPI_Unpack previously used an absolute-address datatype containing only
@@ -1479,6 +1449,12 @@ void writeSam(
 
     	time_count = MPI_Wtime();
 
+        if (bam_enabled()) {
+            bam_write_partition(char_buff_uncompressed_with_duplicates, output_dir, chrName,
+                                compression_level, newcomm, finfo);
+            free(char_buff_uncompressed_with_duplicates);
+            goto partition_written;
+        }
         size_t length = checked_compression_length(char_buff_uncompressed_with_duplicates);
     	uint8_t *compressed_buff = NULL;
         size_t compressed_size = 0;
@@ -1565,7 +1541,7 @@ void writeSam(
     	 * We write results of compression
     	 */
 
-        MPI_Offset write_offset = marked_write_offset(compressed_size, compressed_size_header, newcomm);
+        MPI_Offset write_offset = mpi_rank_write_offset(compressed_size, compressed_size_header, newcomm);
     	// we create the path where to write for collective write
     	path = (char *)malloc((strlen(output_dir) + strlen(chrName) + 40) * sizeof(char));
     	sprintf(path, "%s/%s.gz", output_dir, chrName);
@@ -1661,7 +1637,9 @@ void writeSam(
     	MPI_File_close(&out);
     	free(path);
 
-    	free(offsets_sorted);
+
+partition_written:
+        free(offsets_sorted);
     }
     MPI_Comm_free(&newcomm);
    
@@ -2460,6 +2438,12 @@ size_t * writeSam_discordant(
 	*/
     	time_count = MPI_Wtime();
 
+        if (bam_enabled()) {
+            bam_write_partition(char_buff_uncompressed_with_duplicates, output_dir, chrName,
+                                compression_level, newcomm, finfo);
+            free(char_buff_uncompressed_with_duplicates);
+            goto partition_written;
+        }
         size_t length = checked_compression_length(char_buff_uncompressed_with_duplicates);
     	uint8_t *compressed_buff = NULL;
         size_t compressed_size = 0;
@@ -2546,7 +2530,7 @@ size_t * writeSam_discordant(
     	 * We write results of compression
     	 */
 
-        MPI_Offset write_offset = marked_write_offset(compressed_size, compressed_size_header, newcomm);
+        MPI_Offset write_offset = mpi_rank_write_offset(compressed_size, compressed_size_header, newcomm);
     	// we create the path where to write for collective write
     	path = (char *)malloc((strlen(output_dir) + strlen(chrName) + 40) * sizeof(char));
     	sprintf(path, "%s/%s.gz", output_dir, chrName);
@@ -2640,7 +2624,9 @@ size_t * writeSam_discordant(
     	MPI_File_close(&out);
     	free(path);
 
-    	free(offsets_sorted);
+
+partition_written:
+        free(offsets_sorted);
         
     }
 
@@ -2794,6 +2780,12 @@ void writeSam_unmapped(
             p++;
             pos++;
         }
+    }
+
+    if (bam_enabled()) {
+        bam_write_partition(char_buff_uncompressed, output_dir, chrName, compression_level,
+                            split_comm, finfo);
+        goto partition_written;
     }
 
     //char *char_buff_uncompressed_with_duplicates = NULL;
@@ -3016,7 +3008,6 @@ void writeSam_unmapped(
     //}
     md_log_rank_debug(master_job, "[WRITE] Time for chromosome %s writing %f seconds\n", chrName, MPI_Wtime() - time_count);
 
-    free(compressed_header);
     free(fp->uncompressed_block);
     free(fp->compressed_block);
     free_cache(fp);
@@ -3030,16 +3021,18 @@ void writeSam_unmapped(
     }
 
     free(fp_header);
-    free(offset_in_data);
     MPI_File_close(&out);
+    free(y);
+    free(y2);
+    free(path);
+partition_written:
+    free(compressed_header);
+    free(offset_in_data);
     free(char_buff_compressed);
     free(char_buff_uncompressed);
     free(read_size_sorted);
     free(offset_source_index);
     free(offset_source_sorted);
-    free(y);
-    free(y2);
-    free(path);
 }
 
 
@@ -4770,6 +4763,12 @@ void writeSam_any_dim(
         MPI_Barrier(split_comm_2);
         time_count = MPI_Wtime();
 
+        if (bam_enabled()) {
+            bam_write_partition(char_buff_uncompressed_with_duplicates, output_dir, chrName,
+                                compression_level, split_comm_2, finfo);
+            free(char_buff_uncompressed_with_duplicates);
+            goto partition_written;
+        }
         size_t length = checked_compression_length(char_buff_uncompressed_with_duplicates);
         uint8_t *compressed_buff = NULL;
         size_t compressed_size = 0;
@@ -4852,7 +4851,7 @@ void writeSam_any_dim(
          * We write results of compression
          */
         MPI_Barrier(split_comm_2);
-        MPI_Offset write_offset = marked_write_offset(compressed_size, compressed_size_header, split_comm_2);
+        MPI_Offset write_offset = mpi_rank_write_offset(compressed_size, compressed_size_header, split_comm_2);
     // we create the path where to write for collective write
         path = (char *)malloc((strlen(output_dir) + strlen(chrName) + 40) * sizeof(char));
         sprintf(path, "%s/%s.gz", output_dir, chrName);
@@ -4944,6 +4943,8 @@ void writeSam_any_dim(
         free(path);
 
         
+
+partition_written:
         free(offsets_sorted);
         free(data_size_to_sort);
 
@@ -6701,6 +6702,12 @@ size_t *writeSam_any_dim_discordant(
         MPI_Barrier(split_comm_2);
         time_count = MPI_Wtime();
 
+        if (bam_enabled()) {
+            bam_write_partition(char_buff_uncompressed_with_duplicates, output_dir, chrName,
+                                compression_level, split_comm_2, finfo);
+            free(char_buff_uncompressed_with_duplicates);
+            goto partition_written;
+        }
         size_t length = checked_compression_length(char_buff_uncompressed_with_duplicates);
         uint8_t *compressed_buff = NULL;
         size_t compressed_size = 0;
@@ -6783,7 +6790,7 @@ size_t *writeSam_any_dim_discordant(
          * We write results of compression
          */
         MPI_Barrier(split_comm_2);
-        MPI_Offset write_offset = marked_write_offset(compressed_size, compressed_size_header, split_comm_2);
+        MPI_Offset write_offset = mpi_rank_write_offset(compressed_size, compressed_size_header, split_comm_2);
     // we create the path where to write for collective write
         path = (char *)malloc((strlen(output_dir) + strlen(chrName) + 40) * sizeof(char));
         sprintf(path, "%s/%s.gz", output_dir, chrName);
@@ -6871,6 +6878,8 @@ size_t *writeSam_any_dim_discordant(
 
         MPI_File_close(&out);
         free(path);
+
+partition_written:
         free(offsets_sorted);
         free(data_size_to_sort);
 

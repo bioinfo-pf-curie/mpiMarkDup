@@ -34,6 +34,7 @@
 
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include "bam.h"
 #include <assert.h>
 #include <ctype.h>
 #include <err.h>
@@ -115,6 +116,56 @@
 
 static void usage(const char *);
 
+/* Stage this run's BAM files separately so old chromosome files cannot be
+ * mistaken for current output. All MPI writers share this directory. */
+static char *bam_staging_dir(const char *output, int rank) {
+    char *dir;
+    int length = asprintf(&dir, "%s/.mpimarkdup-XXXXXX", output);
+    if (length < 0) MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+    if (rank == 0 && !mkdtemp(dir)) {
+        perror(dir);
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+    MPI_Bcast(dir, length + 1, MPI_CHAR, 0, MPI_COMM_WORLD);
+    return dir;
+}
+
+static void publish_bam(const char *stage, const char *output, const char *name, int reference) {
+    char *bam, *destination, *index = NULL, *final_index = NULL;
+    if (asprintf(&bam, "%s/%s.bam", stage, name) < 0 ||
+        asprintf(&destination, "%s/%s.bam", output, name) < 0)
+        MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+
+    if (access(bam, F_OK) == 0) {
+        if (reference >= 0) {
+            if (asprintf(&index, "%s.csi", bam) < 0 ||
+                asprintf(&final_index, "%s.csi", destination) < 0)
+                MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+            bam_index_partition(bam, index, reference);
+        }
+        if (link(bam, destination) != 0) {
+            perror(destination);
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+        if (index && link(index, final_index) != 0) {
+            perror(final_index);
+            unlink(destination);
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+        if (unlink(bam) != 0 || (index && unlink(index) != 0)) {
+            perror(stage);
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+    } else if (errno != ENOENT) {
+        perror(bam);
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+    free(destination);
+    free(bam);
+    free(index);
+    free(final_index);
+}
+
 int opticalDistance;
 
 int main (int argc, char *argv[]) {
@@ -134,6 +185,7 @@ int main (int argc, char *argv[]) {
     int compression_level;
     //int paired = 0;
     char *file_name, *output_dir;
+    int bam_output = 0;
     char *header;
     unsigned int headerSize;
     unsigned char threshold;
@@ -180,8 +232,11 @@ int main (int argc, char *argv[]) {
 
     /* Check command line */
     /* Check command line */
-    while ((i = getopt(argc, argv, "c:hnpq:d:u:v:")) != -1) {
+    while ((i = getopt(argc, argv, "bc:hnpq:d:u:v:")) != -1) {
         switch (i) {
+            case 'b':
+                bam_output = 1;
+                break;
             case 'c': /* Compression level */
                 compression_level = atoi(optarg); //convert stringArgument to an integer
                 break;
@@ -297,6 +352,10 @@ int main (int argc, char *argv[]) {
         fprintf(stderr, "Output directory : %s\n", output_dir);
     }
 
+    const char *final_dir = output_dir;
+    if (bam_output)
+        output_dir = bam_staging_dir(final_dir, rank);
+
     /* Process input file */
     fd = open(file_name, O_RDONLY, 0666);
     assert(fd != -1);
@@ -353,6 +412,7 @@ int main (int argc, char *argv[]) {
     int size_asp = asprintf(&header, "@HD\tVN:1.0\tSO:%s\n%s", sort_name, hbuf);
     assert(size_asp != -1);
 
+    if (bam_output) bam_init(header, chrNames, nbchr - 2);
     free(hbuf);
     assert(munmap(xbuf, (size_t)st.st_size) != -1);
     assert(close(fd) != -1);
@@ -705,7 +765,7 @@ int main (int argc, char *argv[]) {
                     			}
 
                     			time_count = MPI_Wtime();
-                    			MPI_Barrier(MPI_COMM_WORLD);
+                            MPI_Barrier(split_comm);
 					//fprintf(stderr, " rank %d ::: writeSam_unmapped \n", split_rank);
                     			writeSam_unmapped(
                         			split_rank,
@@ -2256,6 +2316,19 @@ int main (int argc, char *argv[]) {
 
     Destroy(&sl);
 
+    if (bam_output) {
+        for (i = rank; i < nbchr; i += num_proc)
+            publish_bam(output_dir, final_dir, chrNames[i],
+                        parse_mode == MODE_OFFSET && i < nbchr - 2 ? i : -1);
+        bam_destroy();
+        MPI_Barrier(MPI_COMM_WORLD);
+        if (rank == 0 && rmdir(output_dir) != 0) {
+            perror(output_dir);
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+        free(output_dir);
+    }
+
     for ( i = 0; i < nbchr; i++) free(chrNames[i]);
 
     free(reads); //ok
@@ -2278,6 +2351,7 @@ static void usage(const char *prg) {
             "\n\tTOTAL_PROC tells how many cores will be used by MPI to parallelize the computation.\n"
             "\tIt should be a power of 2.\n"
             "\noptions:\n"
+            "\n\t-b   output native BAM files, with CSI indexes for coordinate-sorted chromosomes.\n"
             "\n\t-q INTEGER\n"
             "\t     filters the reads according to their quality. Reads quality under the\n"
             "\t     threshold are ignored in the sorting results. Default is 0 (all reads are kept).\n"
