@@ -71,8 +71,8 @@ The Bruck test checks read strings, integer values, and offsets for uneven
 per-destination counts; run it with several rank counts, including non-powers
 of two.
 
-These small tests do not establish large-file safety. The marked-read
-compression paths reject per-rank input or compressed output above `INT_MAX`
-bytes. Other MPI datatype operations and allocations may still have size
+These small tests do not establish large-file safety. Marked-read compression
+uses `size_t` byte counts per rank and compresses one BGZF block at a time.
+The compressed data is buffered in memory. Other MPI datatype operations and allocations may still have size
 limits; not every collective or allocation has been audited.
 A successful end-to-end run on a representative large dataset is still needed.

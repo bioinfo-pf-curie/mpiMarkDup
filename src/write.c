@@ -71,25 +71,19 @@ static void append_compressed_header(uint8_t **buffer, int *used,
     *used += length;
 }
 
-static int checked_compression_length(const char *text) {
+static size_t checked_compression_length(const char *text) {
     if (!text) {
         fprintf(stderr, "Missing input buffer for compression\n");
         MPI_Abort(MPI_COMM_WORLD, 1);
         abort();
     }
-    size_t length = strlen(text);
-    if (length > INT_MAX) {
-        fprintf(stderr, "Per-rank compression input exceeds INT_MAX bytes\n");
-        MPI_Abort(MPI_COMM_WORLD, 1);
-        abort();
-    }
-    return (int)length;
+    return strlen(text);
 }
 
 static void append_compressed_data(uint8_t **buffer, size_t *capacity,
-                                   int *used, const void *block, int length) {
-    if (length <= 0 || *used > INT_MAX - length) {
-        fprintf(stderr, "Compressed data exceeds INT_MAX bytes or compression failed\n");
+                                   size_t *used, const void *block, int length) {
+    if (length <= 0 || *used > SIZE_MAX - (size_t)length) {
+        fprintf(stderr, "Compressed data size overflow or compression failed\n");
         MPI_Abort(MPI_COMM_WORLD, 1);
         abort();
     }
@@ -97,7 +91,7 @@ static void append_compressed_data(uint8_t **buffer, size_t *capacity,
     if (needed > *capacity) {
         size_t next = *capacity ? *capacity : 65536;
         while (next < needed) {
-            if (next > (size_t)INT_MAX / 2) {
+            if (next > SIZE_MAX / 2) {
                 next = needed;
                 break;
             }
@@ -114,6 +108,65 @@ static void append_compressed_data(uint8_t **buffer, size_t *capacity,
     }
     memcpy(*buffer + *used, block, (size_t)length);
     *used += length;
+}
+
+/* deflate_block takes one BGZF block at a time; the rank's total is wider. */
+static void compress_marked_blocks(const char *input, size_t remaining, int level,
+                                   uint8_t **output, size_t *used) {
+    BGZF block = {0};
+    block.compress_level = level < 0 || level > 9 ? Z_DEFAULT_COMPRESSION : level;
+    block.compressed_block_size = MAX_BLOCK_SIZE;
+    block.compressed_block = malloc(MAX_BLOCK_SIZE);
+    block.uncompressed_block = malloc(MAX_BLOCK_SIZE);
+    if (!block.compressed_block || !block.uncompressed_block)
+        MPI_Abort(MPI_COMM_WORLD, MPI_ERR_NO_MEM);
+    size_t capacity = 0;
+    while (remaining > 0) {
+        int count = MAX_BLOCK_SIZE;
+        if (remaining < (size_t)count)
+            count = (int)remaining;
+        memcpy(block.uncompressed_block, input, count);
+        input += count;
+        remaining -= count;
+        block.block_offset = count;
+        while (block.block_offset > 0) {
+            int length = deflate_block(&block, block.block_offset);
+            append_compressed_data(output, &capacity, used, block.compressed_block, length);
+        }
+    }
+    free(block.uncompressed_block);
+    free(block.compressed_block);
+}
+
+/* The communicator root writes the header; rank data follows in rank order. */
+static MPI_Offset marked_write_offset(size_t compressed_size, int header_size,
+                                      MPI_Comm comm) {
+    int rank, ranks;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &ranks);
+    MPI_Offset local_size = (MPI_Offset)compressed_size;
+    if (local_size < 0 || (uintmax_t)local_size != compressed_size)
+        MPI_Abort(comm, MPI_ERR_COUNT);
+
+    MPI_Offset *offsets = NULL;
+    if (rank == 0) {
+        offsets = calloc((size_t)ranks, sizeof(*offsets));
+        if (!offsets) MPI_Abort(comm, MPI_ERR_NO_MEM);
+    }
+    MPI_Gather(&local_size, 1, MPI_OFFSET, offsets, 1, MPI_OFFSET, 0, comm);
+    if (rank == 0) {
+        MPI_Offset next = header_size;
+        for (int i = 0; i < ranks; ++i) {
+            MPI_Offset length = offsets[i];
+            offsets[i] = next;
+            if (__builtin_add_overflow(next, length, &next))
+                MPI_Abort(comm, MPI_ERR_COUNT);
+        }
+    }
+    MPI_Offset offset;
+    MPI_Scatter(offsets, 1, MPI_OFFSET, &offset, 1, MPI_OFFSET, 0, comm);
+    free(offsets);
+    return offset;
 }
 
 /* MPI_Unpack previously used an absolute-address datatype containing only
@@ -1426,73 +1479,12 @@ void writeSam(
 
     	time_count = MPI_Wtime();
 
-    	BGZF *fp;
-    	fp = calloc(1, sizeof(BGZF));
-    	int block_length = MAX_BLOCK_SIZE;
-    	int bytes_written;
-    	int length = checked_compression_length(char_buff_uncompressed_with_duplicates);
-
-    	fp->open_mode = 'w';
-    	fp->uncompressed_block_size = MAX_BLOCK_SIZE;
-    	fp->uncompressed_block = malloc(MAX_BLOCK_SIZE);
-    	fp->compressed_block_size = MAX_BLOCK_SIZE;
-    	fp->compressed_block = malloc(MAX_BLOCK_SIZE);
-    	fp->cache_size = 0;
-    	fp->cache = kh_init(cache);
-    	fp->block_address = 0;
-    	fp->block_offset = 0;
-    	fp->block_length = 0;
-    	fp->compress_level = compression_level < 0 ? Z_DEFAULT_COMPRESSION : compression_level; // Z_DEFAULT_COMPRESSION==-1
-
-    	if (fp->compress_level > 9) {
-        	fp->compress_level = Z_DEFAULT_COMPRESSION;
-    	}
-
-    	const bgzf_byte_t *input = (void *)char_buff_uncompressed_with_duplicates;
-    	int compressed_size = 0;
-
-    	if (fp->uncompressed_block == NULL) {
-    	    fp->uncompressed_block = malloc(fp->uncompressed_block_size);
-    	}
-
-    	input = (void *)char_buff_uncompressed_with_duplicates;
-    	block_length = fp->uncompressed_block_size;
-    	bytes_written = 0;
+        size_t length = checked_compression_length(char_buff_uncompressed_with_duplicates);
     	uint8_t *compressed_buff = NULL;
-        size_t compressed_capacity = 0;
-
-    	//if (rank == master_job_phase_2) {
-    	//    fprintf(stderr, "rank %d :::: start loop compression \n", rank);
-    	//}
+        size_t compressed_size = 0;
     	md_log_rank_debug(master_job_phase_2, "start loop compression \n");
-
-
-    	while (bytes_written < length) {
-        	int copy_length = bgzf_min(block_length - fp->block_offset, length - bytes_written);
-        	bgzf_byte_t *buffer = fp->uncompressed_block;
-        	memcpy(buffer + fp->block_offset, input, copy_length);
-        	fp->block_offset += copy_length;
-        	input += copy_length;
-        	bytes_written += copy_length;
-
-        	//if (fp->block_offset == block_length) {
-        	//we copy in a temp buffer
-        	while (fp->block_offset > 0) {
-            		int block_length;
-            		block_length = deflate_block(fp, fp->block_offset);
-
-            		//is it necessary?
-            		//if (block_length < 0) break;
-
-            		// count = fwrite(fp->compressed_block, 1, block_length, fp->file);
-            		// we replace the fwrite with a memcopy
-            		append_compressed_data(&compressed_buff, &compressed_capacity,
-            		                       &compressed_size, fp->compressed_block, block_length);
-            		fp->block_address += block_length;
-        	}
-
-        	//}
-    	}
+        compress_marked_blocks(char_buff_uncompressed_with_duplicates, length, compression_level,
+                                &compressed_buff, &compressed_size);
 
     	BGZF *fp_header;
     	fp_header = calloc(1, sizeof(BGZF));
@@ -1561,10 +1553,7 @@ void writeSam(
     	}
 
         memory_profile("writer.compressed_and_marked_live");
-    	kh_destroy(cache, fp->cache);
     	free(char_buff_uncompressed_with_duplicates);
-    	size_t compSize = compressed_size;
-
     	//if (rank == master_job_phase_2) {
     	//    fprintf(stderr, "Rank %d :::::[WRITE][COMPRESSION] Time for compressing %f seconds \n", rank, MPI_Wtime() - time_count);
     	//}
@@ -1576,32 +1565,7 @@ void writeSam(
     	 * We write results of compression
     	 */
 
-    	size_t write_offset = 0;
-
-    	MPI_Offset *y  = (MPI_Offset *) calloc(num_proc, sizeof(MPI_Offset));
-    	MPI_Offset *y2 = (MPI_Offset *) calloc(num_proc + 1, sizeof(MPI_Offset));
-
-    	MPI_Gather(&compSize, 1, MPI_LONG_LONG_INT, y, 1, MPI_LONG_LONG_INT, 0, newcomm);
-
-    	//now we make a cumulative sum
-    	int i1 = 0;
-
-    	if (rank == 0) {
-        	for (i1 = 1; i1 < (num_proc + 1); i1++) {
-            		y2[i1] = y[i1 - 1];
-        	}
-
-        	for (i1 = 1; i1 < (num_proc + 1); i1++) {
-            		y2[i1] = y2[i1 - 1] + y2[i1];
-        	}
-
-        	for (i1 = 0; i1 < (num_proc + 1); i1++) {
-            		y2[i1] = y2[i1] + write_offset + compressed_size_header;
-       	 	}
-
-    	}
-
-    	MPI_Scatter(y2, 1, MPI_LONG_LONG_INT, &write_offset, 1, MPI_LONG_LONG_INT, 0, newcomm);
+        MPI_Offset write_offset = marked_write_offset(compressed_size, compressed_size_header, newcomm);
     	// we create the path where to write for collective write
     	path = (char *)malloc((strlen(output_dir) + strlen(chrName) + 40) * sizeof(char));
     	sprintf(path, "%s/%s.gz", output_dir, chrName);
@@ -1645,7 +1609,7 @@ void writeSam(
 
     	MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
         memory_profile("writer.before_mpi_write");
-    	ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, newcomm);
+        ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compressed_size, newcomm);
         if (ierr != MPI_SUCCESS) MPI_Abort(newcomm, ierr);
         memory_profile("writer.after_mpi_write");
         MPI_Barrier(newcomm);
@@ -1684,10 +1648,6 @@ void writeSam(
 
     	md_log_rank_debug(master_job_phase_2, "[WRITE][WRITING BGZF] Time for chromosome %s writing %f seconds\n", chrName, MPI_Wtime() - time_count);
 
-    	free(fp->uncompressed_block);
-    	free(fp->compressed_block);
-    	free_cache(fp);
-    	free(fp);
 
     	if (rank == 0) {
         	free(fp_header->uncompressed_block);
@@ -1702,8 +1662,6 @@ void writeSam(
     	free(path);
 
     	free(offsets_sorted);
-    	free(y);
-    	free(y2);
     }
     MPI_Comm_free(&newcomm);
    
@@ -2502,73 +2460,12 @@ size_t * writeSam_discordant(
 	*/
     	time_count = MPI_Wtime();
 
-    	BGZF *fp;
-    	fp = calloc(1, sizeof(BGZF));
-    	int block_length = MAX_BLOCK_SIZE;
-    	int bytes_written;
-    	int length = checked_compression_length(char_buff_uncompressed_with_duplicates);
-
-    	fp->open_mode = 'w';
-    	fp->uncompressed_block_size = MAX_BLOCK_SIZE;
-    	fp->uncompressed_block = malloc(MAX_BLOCK_SIZE);
-    	fp->compressed_block_size = MAX_BLOCK_SIZE;
-    	fp->compressed_block = malloc(MAX_BLOCK_SIZE);
-    	fp->cache_size = 0;
-    	fp->cache = kh_init(cache);
-    	fp->block_address = 0;
-    	fp->block_offset = 0;
-    	fp->block_length = 0;
-    	fp->compress_level = compression_level < 0 ? Z_DEFAULT_COMPRESSION : compression_level; // Z_DEFAULT_COMPRESSION==-1
-
-    	if (fp->compress_level > 9) {
-        	fp->compress_level = Z_DEFAULT_COMPRESSION;
-    	}
-
-    	const bgzf_byte_t *input = (void *)char_buff_uncompressed_with_duplicates;
-    	int compressed_size = 0;
-
-    	if (fp->uncompressed_block == NULL) {
-        	fp->uncompressed_block = malloc(fp->uncompressed_block_size);
-    	}
-
-    	input = (void *)char_buff_uncompressed_with_duplicates;
-    	block_length = fp->uncompressed_block_size;
-    	bytes_written = 0;
+        size_t length = checked_compression_length(char_buff_uncompressed_with_duplicates);
     	uint8_t *compressed_buff = NULL;
-        size_t compressed_capacity = 0;
-
-    	//if (rank == master_job_phase_2) {
-    	//    fprintf(stderr, "rank %d :::: start loop compression \n", rank);
-    	//}
+        size_t compressed_size = 0;
     	md_log_rank_debug(master_job_phase_2, "start loop compression \n");
-
-
-    	while (bytes_written < length) {
-        	int copy_length = bgzf_min(block_length - fp->block_offset, length - bytes_written);
-        	bgzf_byte_t *buffer = fp->uncompressed_block;
-        	memcpy(buffer + fp->block_offset, input, copy_length);
-        	fp->block_offset += copy_length;
-        	input += copy_length;
-        	bytes_written += copy_length;
-
-        	//if (fp->block_offset == block_length) {
-        	//we copy in a temp buffer
-        	while (fp->block_offset > 0) {
-            		int block_length;
-            		block_length = deflate_block(fp, fp->block_offset);
-
-            		//is it necessary?
-            		//if (block_length < 0) break;
-
-            		// count = fwrite(fp->compressed_block, 1, block_length, fp->file);
-            		// we replace the fwrite with a memcopy
-            		append_compressed_data(&compressed_buff, &compressed_capacity,
-            		                       &compressed_size, fp->compressed_block, block_length);
-            		fp->block_address += block_length;
-        	}
-
-        	//}
-    	}
+        compress_marked_blocks(char_buff_uncompressed_with_duplicates, length, compression_level,
+                                &compressed_buff, &compressed_size);
 
     	BGZF *fp_header;
     	fp_header = calloc(1, sizeof(BGZF));
@@ -2637,10 +2534,7 @@ size_t * writeSam_discordant(
     	}
 
         memory_profile("writer.compressed_and_marked_live");
-    	kh_destroy(cache, fp->cache);
     	free(char_buff_uncompressed_with_duplicates);
-    	size_t compSize = compressed_size;
-
     	//if (rank == master_job_phase_2) {
     	//    fprintf(stderr, "Rank %d :::::[WRITE][COMPRESSION] Time for compressing %f seconds \n", rank, MPI_Wtime() - time_count);
     	//}
@@ -2652,32 +2546,7 @@ size_t * writeSam_discordant(
     	 * We write results of compression
     	 */
 
-    	size_t write_offset = 0;
-
-    	MPI_Offset *y  = (MPI_Offset *) calloc(num_proc, sizeof(MPI_Offset));
-    	MPI_Offset *y2 = (MPI_Offset *) calloc(num_proc + 1, sizeof(MPI_Offset));
-
-    	MPI_Gather(&compSize, 1, MPI_LONG_LONG_INT, y, 1, MPI_LONG_LONG_INT, 0, newcomm);
-
-    	//now we make a cumulative sum
-    	int i1 = 0;
-
-    	if (rank == 0) {
-        	for (i1 = 1; i1 < (num_proc + 1); i1++) {
-            		y2[i1] = y[i1 - 1];
-        	}
-
-        	for (i1 = 1; i1 < (num_proc + 1); i1++) {
-            		y2[i1] = y2[i1 - 1] + y2[i1];
-        	}
-
-        	for (i1 = 0; i1 < (num_proc + 1); i1++) {
-            		y2[i1] = y2[i1] + write_offset + compressed_size_header;
-        	}
-
-    	}
-
-    	MPI_Scatter(y2, 1, MPI_LONG_LONG_INT, &write_offset, 1, MPI_LONG_LONG_INT, 0, newcomm);
+        MPI_Offset write_offset = marked_write_offset(compressed_size, compressed_size_header, newcomm);
     	// we create the path where to write for collective write
     	path = (char *)malloc((strlen(output_dir) + strlen(chrName) + 40) * sizeof(char));
     	sprintf(path, "%s/%s.gz", output_dir, chrName);
@@ -2720,7 +2589,7 @@ size_t * writeSam_discordant(
 
     	MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
         memory_profile("writer.before_mpi_write");
-    	ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, newcomm);
+        ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compressed_size, newcomm);
         if (ierr != MPI_SUCCESS) MPI_Abort(newcomm, ierr);
         memory_profile("writer.after_mpi_write");
         MPI_Barrier(newcomm);
@@ -2758,10 +2627,6 @@ size_t * writeSam_discordant(
 
     	md_log_rank_debug(master_job_phase_2, "[WRITE][WRITING BGZF] Time for chromosome %s writing %f seconds\n", chrName, MPI_Wtime() - time_count);
 
-    	free(fp->uncompressed_block);
-    	free(fp->compressed_block);
-    	free_cache(fp);
-    	free(fp);
 
     	if (rank == 0) {
         	free(fp_header->uncompressed_block);
@@ -2776,8 +2641,6 @@ size_t * writeSam_discordant(
     	free(path);
 
     	free(offsets_sorted);
-    	free(y);
-    	free(y2);
         
     }
 
@@ -4907,83 +4770,14 @@ void writeSam_any_dim(
         MPI_Barrier(split_comm_2);
         time_count = MPI_Wtime();
 
-        BGZF *fp;
-        fp = calloc(1, sizeof(BGZF));
-        int block_length = MAX_BLOCK_SIZE;
-        int bytes_written;
-        int length = checked_compression_length(char_buff_uncompressed_with_duplicates);
-
-        fp->open_mode = 'w';
-        fp->uncompressed_block_size = MAX_BLOCK_SIZE;
-        fp->uncompressed_block = malloc(MAX_BLOCK_SIZE);
-        fp->compressed_block_size = MAX_BLOCK_SIZE;
-        fp->compressed_block = malloc(MAX_BLOCK_SIZE);
-        fp->cache_size = 0;
-        fp->cache = kh_init(cache);
-        fp->block_address = 0;
-        fp->block_offset = 0;
-        fp->block_length = 0;
-        fp->compress_level = compression_level < 0 ? Z_DEFAULT_COMPRESSION : compression_level; // Z_DEFAULT_COMPRESSION==-1
-
-        if (fp->compress_level > 9) {
-            fp->compress_level = Z_DEFAULT_COMPRESSION;
-        }
-
-        const bgzf_byte_t *input = (void *)char_buff_uncompressed_with_duplicates;
-        int compressed_size = 0;
-
-        if (fp->uncompressed_block == NULL) {
-            fp->uncompressed_block = malloc(fp->uncompressed_block_size);
-        }
-
-        input = (void *)char_buff_uncompressed_with_duplicates;
-        block_length = fp->uncompressed_block_size;
-        bytes_written = 0;
+        size_t length = checked_compression_length(char_buff_uncompressed_with_duplicates);
         uint8_t *compressed_buff = NULL;
-        size_t compressed_capacity = 0;
-
-        //if (rank == master_job_phase_2) {
-        //    fprintf(stderr, "rank %d :::: start loop compression \n", rank);
-        //}
+        size_t compressed_size = 0;
         md_log_rank_trace(chosen_rank, "start loop compression \n");
-
         MPI_Barrier(split_comm_2);
-
-        while (bytes_written < length) {
-            int copy_length = bgzf_min(block_length - fp->block_offset, length - bytes_written);
-            bgzf_byte_t *buffer = fp->uncompressed_block;
-            memcpy(buffer + fp->block_offset, input, copy_length);
-            fp->block_offset += copy_length;
-            input += copy_length;
-            bytes_written += copy_length;
-
-            //if (fp:>block_offset == block_length) {
-            //we copy in a temp buffer
-            while (fp->block_offset > 0) {
-                int block_length;
-                block_length = deflate_block(fp, fp->block_offset);
-
-                //is it necessary?
-                if (block_length < 0) {
-                    break;
-                }
-
-                // count = fwrite(fp->compressed_block, 1, block_length, fp->file);
-                // we replace the fwrite with a memcopy
-                append_compressed_data(&compressed_buff, &compressed_capacity,
-                                       &compressed_size, fp->compressed_block, block_length);
-                fp->block_address += block_length;
-            }
-
-            //}
-        }
-    
-
-
-        //if (rank == master_job_phase_2)
-        //    fprintf(stderr, "Rank %d :::::[WRITE_ANY_DIM] Time for compressing %f seconds :::: uncompressed size = %d ::: compression size = %d \n", rank, MPI_Wtime() - time_count, length, compressed_size);
-
-        md_log_rank_debug(chosen_rank, "[WRITE_ANY_DIM] Time for compressing %f seconds :::: uncompressed size = %d ::: compression size = %d \n", MPI_Wtime() - time_count, length, compressed_size);
+        compress_marked_blocks(char_buff_uncompressed_with_duplicates, length, compression_level,
+                                &compressed_buff, &compressed_size);
+        md_log_rank_debug(chosen_rank, "[WRITE_ANY_DIM] Time for compressing %f seconds :::: uncompressed size = %zu ::: compression size = %zu \n", MPI_Wtime() - time_count, length, compressed_size);
 
         //we compress the header
         BGZF *fp_header;
@@ -5052,41 +4846,13 @@ void writeSam_any_dim(
         }
 
         memory_profile("writer.compressed_and_marked_live");
-        kh_destroy(cache, fp->cache);
 
         free(char_buff_uncompressed_with_duplicates);
-        size_t compSize = compressed_size;
-
         /*
          * We write results of compression
          */
         MPI_Barrier(split_comm_2);
-        size_t write_offset = 0;
-
-        MPI_Offset *y  = (MPI_Offset *) calloc(num_proc, sizeof(MPI_Offset));
-        MPI_Offset *y2 = (MPI_Offset *) calloc(num_proc + 1, sizeof(MPI_Offset));
-
-        MPI_Gather(&compSize, 1, MPI_LONG_LONG_INT, y, 1, MPI_LONG_LONG_INT, 0, split_comm_2);
-
-    //now we make a cumulative sum
-        int i1 = 0;
-
-        if (rank == chosen_rank) {
-            for (i1 = 1; i1 < (num_proc + 1); i1++) {
-                y2[i1] = y[i1 - 1];
-            }
-
-            for (i1 = 1; i1 < (num_proc + 1); i1++) {
-                y2[i1] = y2[i1 - 1] + y2[i1];
-            }
-
-            for (i1 = 0; i1 < (num_proc + 1); i1++) {
-                y2[i1] = y2[i1] + write_offset + compressed_size_header;
-            }
-
-        }
-
-        MPI_Scatter(y2, 1, MPI_LONG_LONG_INT, &write_offset, 1, MPI_LONG_LONG_INT, 0, split_comm_2);
+        MPI_Offset write_offset = marked_write_offset(compressed_size, compressed_size_header, split_comm_2);
     // we create the path where to write for collective write
         path = (char *)malloc((strlen(output_dir) + strlen(chrName) + 40) * sizeof(char));
         sprintf(path, "%s/%s.gz", output_dir, chrName);
@@ -5133,7 +4899,7 @@ void writeSam_any_dim(
 
         MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
         memory_profile("writer.before_mpi_write");
-        ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, split_comm_2);
+        ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compressed_size, split_comm_2);
         if (ierr != MPI_SUCCESS) MPI_Abort(split_comm_2, ierr);
         memory_profile("writer.after_mpi_write");
 
@@ -5164,10 +4930,6 @@ void writeSam_any_dim(
         //    fprintf(stderr, "Rank %d :::::[WRITE_ANY_DIM] Time for chromosome %s writing %f seconds\n\n\n", rank, chrName, MPI_Wtime() - time_count);
 
         md_log_rank_info(chosen_rank, "[WRITE_ANY_DIM] Time for chromosome %s writing %f seconds\n\n\n", chrName, MPI_Wtime() - time_count);
-        free(fp->uncompressed_block);
-        free(fp->compressed_block);
-        free_cache(fp);
-        free(fp);
 
         if (rank == chosen_rank) {
             free(fp_header->uncompressed_block);
@@ -5182,8 +4944,6 @@ void writeSam_any_dim(
         free(path);
 
         
-        free(y);
-        free(y2);
         free(offsets_sorted);
         free(data_size_to_sort);
 
@@ -6941,83 +6701,14 @@ size_t *writeSam_any_dim_discordant(
         MPI_Barrier(split_comm_2);
         time_count = MPI_Wtime();
 
-        BGZF *fp;
-        fp = calloc(1, sizeof(BGZF));
-        int block_length = MAX_BLOCK_SIZE;
-        int bytes_written;
-        int length = checked_compression_length(char_buff_uncompressed_with_duplicates);
-
-        fp->open_mode = 'w';
-        fp->uncompressed_block_size = MAX_BLOCK_SIZE;
-        fp->uncompressed_block = malloc(MAX_BLOCK_SIZE);
-        fp->compressed_block_size = MAX_BLOCK_SIZE;
-        fp->compressed_block = malloc(MAX_BLOCK_SIZE);
-        fp->cache_size = 0;
-        fp->cache = kh_init(cache);
-        fp->block_address = 0;
-        fp->block_offset = 0;
-        fp->block_length = 0;
-        fp->compress_level = compression_level < 0 ? Z_DEFAULT_COMPRESSION : compression_level; // Z_DEFAULT_COMPRESSION==-1
-
-        if (fp->compress_level > 9) {
-            fp->compress_level = Z_DEFAULT_COMPRESSION;
-        }
-
-        const bgzf_byte_t *input = (void *)char_buff_uncompressed_with_duplicates;
-        int compressed_size = 0;
-
-        if (fp->uncompressed_block == NULL) {
-            fp->uncompressed_block = malloc(fp->uncompressed_block_size);
-        }
-
-        input = (void *)char_buff_uncompressed_with_duplicates;
-        block_length = fp->uncompressed_block_size;
-        bytes_written = 0;
+        size_t length = checked_compression_length(char_buff_uncompressed_with_duplicates);
         uint8_t *compressed_buff = NULL;
-        size_t compressed_capacity = 0;
-
-        //if (rank == master_job_phase_2) {
-        //    fprintf(stderr, "rank %d :::: start loop compression \n", rank);
-        //}
+        size_t compressed_size = 0;
         md_log_rank_trace(chosen_rank, "start loop compression \n");
-
         MPI_Barrier(split_comm_2);
-
-        while (bytes_written < length) {
-            int copy_length = bgzf_min(block_length - fp->block_offset, length - bytes_written);
-            bgzf_byte_t *buffer = fp->uncompressed_block;
-            memcpy(buffer + fp->block_offset, input, copy_length);
-            fp->block_offset += copy_length;
-            input += copy_length;
-            bytes_written += copy_length;
-
-            //if (fp:>block_offset == block_length) {
-            //we copy in a temp buffer
-            while (fp->block_offset > 0) {
-                int block_length;
-                block_length = deflate_block(fp, fp->block_offset);
-
-                //is it necessary?
-                if (block_length < 0) {
-                    break;
-                }
-
-                // count = fwrite(fp->compressed_block, 1, block_length, fp->file);
-                // we replace the fwrite with a memcopy
-                append_compressed_data(&compressed_buff, &compressed_capacity,
-                                       &compressed_size, fp->compressed_block, block_length);
-                fp->block_address += block_length;
-            }
-
-            //}
-        }
-    
-
-
-        //if (rank == master_job_phase_2)
-        //    fprintf(stderr, "Rank %d :::::[WRITE_ANY_DIM] Time for compressing %f seconds :::: uncompressed size = %d ::: compression size = %d \n", rank, MPI_Wtime() - time_count, length, compressed_size);
-
-        md_log_rank_debug(chosen_rank, "[WRITE_ANY_DIM] Time for compressing %f seconds :::: uncompressed size = %d ::: compression size = %d \n", MPI_Wtime() - time_count, length, compressed_size);
+        compress_marked_blocks(char_buff_uncompressed_with_duplicates, length, compression_level,
+                                &compressed_buff, &compressed_size);
+        md_log_rank_debug(chosen_rank, "[WRITE_ANY_DIM] Time for compressing %f seconds :::: uncompressed size = %zu ::: compression size = %zu \n", MPI_Wtime() - time_count, length, compressed_size);
 
         //we compress the header
         BGZF *fp_header;
@@ -7086,41 +6777,13 @@ size_t *writeSam_any_dim_discordant(
         }
 
         memory_profile("writer.compressed_and_marked_live");
-        kh_destroy(cache, fp->cache);
 
         free(char_buff_uncompressed_with_duplicates);
-        size_t compSize = compressed_size;
-
         /*
          * We write results of compression
          */
         MPI_Barrier(split_comm_2);
-        size_t write_offset = 0;
-
-        MPI_Offset *y  = (MPI_Offset *) calloc(num_proc, sizeof(MPI_Offset));
-        MPI_Offset *y2 = (MPI_Offset *) calloc(num_proc + 1, sizeof(MPI_Offset));
-
-        MPI_Gather(&compSize, 1, MPI_LONG_LONG_INT, y, 1, MPI_LONG_LONG_INT, 0, split_comm_2);
-
-    //now we make a cumulative sum
-        int i1 = 0;
-
-        if (rank == chosen_rank) {
-            for (i1 = 1; i1 < (num_proc + 1); i1++) {
-                y2[i1] = y[i1 - 1];
-            }
-
-            for (i1 = 1; i1 < (num_proc + 1); i1++) {
-                y2[i1] = y2[i1 - 1] + y2[i1];
-            }
-
-            for (i1 = 0; i1 < (num_proc + 1); i1++) {
-                y2[i1] = y2[i1] + write_offset + compressed_size_header;
-            }
-
-        }
-
-        MPI_Scatter(y2, 1, MPI_LONG_LONG_INT, &write_offset, 1, MPI_LONG_LONG_INT, 0, split_comm_2);
+        MPI_Offset write_offset = marked_write_offset(compressed_size, compressed_size_header, split_comm_2);
     // we create the path where to write for collective write
         path = (char *)malloc((strlen(output_dir) + strlen(chrName) + 40) * sizeof(char));
         sprintf(path, "%s/%s.gz", output_dir, chrName);
@@ -7167,7 +6830,7 @@ size_t *writeSam_any_dim_discordant(
 
         MPI_File_set_view(out, write_offset, MPI_BYTE, MPI_BYTE, "native", finfo);
         memory_profile("writer.before_mpi_write");
-        ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compSize, split_comm_2);
+        ierr = mpi_file_write_all_bytes_large(out, compressed_buff, compressed_size, split_comm_2);
         if (ierr != MPI_SUCCESS) MPI_Abort(split_comm_2, ierr);
         memory_profile("writer.after_mpi_write");
 
@@ -7196,10 +6859,6 @@ size_t *writeSam_any_dim_discordant(
         //    fprintf(stderr, "Rank %d :::::[WRITE_ANY_DIM] Time for chromosome %s writing %f seconds\n\n\n", rank, chrName, MPI_Wtime() - time_count);
 
         md_log_rank_info(chosen_rank, "[WRITE_ANY_DIM] Time for chromosome %s writing %f seconds\n\n\n", chrName, MPI_Wtime() - time_count);
-        free(fp->uncompressed_block);
-        free(fp->compressed_block);
-        free_cache(fp);
-        free(fp);
 
         if (rank == chosen_rank) {
             free(fp_header->uncompressed_block);
@@ -7212,9 +6871,6 @@ size_t *writeSam_any_dim_discordant(
 
         MPI_File_close(&out);
         free(path);
-
-        free(y);
-        free(y2);
         free(offsets_sorted);
         free(data_size_to_sort);
 
