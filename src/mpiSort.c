@@ -655,20 +655,6 @@ int main (int argc, char *argv[]) {
                 		//task: replace the broadcast with a sendrecieve
                 		MPI_Bcast( &chosen_rank, 1, MPI_INT, 0, MPI_COMM_WORLD);
 
-                		//we must chose which rank is going to split the communication
-                		if (((rank == chosen_rank) || rank == 0) && (chosen_rank != 0)) {
-                    			//the rank 0 will recieve the key_vec_to_send and colorvec_to_send
-                    			//first we exchange the size o
-                    			if (rank == chosen_rank) {
-                        			header = (char *)malloc((headerSize + 1) * sizeof(char));
-                        			MPI_Recv(header, headerSize + 1, MPI_CHAR, 0, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    			}
-
-                    			if (rank == 0) 	MPI_Send(header, headerSize + 1, MPI_CHAR, chosen_rank,  0, MPI_COMM_WORLD);
-                    		} else {
-                    			//we do nothing here
-                		}
-
                 		if (rank == chosen_rank) {
 
                     			int counter = 0;
@@ -712,6 +698,8 @@ int main (int argc, char *argv[]) {
                         			} // end for loop
                     			}// end if
                 		}// end if (rank == chosen_rank)
+
+                        free(localReadsNum_rank0);
 
                 		// we scatter the key and color vector
                 		// we create key and color variable for each job
@@ -790,7 +778,6 @@ int main (int argc, char *argv[]) {
                         			free(tmp_chr);
                     			}
 
-                    			free(localReadsNum_rank0);
 
                 		} else {
                     			// we do nothing
@@ -884,25 +871,6 @@ int main (int argc, char *argv[]) {
         //we broadcast the chosen rank
         //task: replace the broadcast with a sendrecieve
         MPI_Bcast( &chosen_rank, 1, MPI_INT, 0, MPI_COMM_WORLD);
-        MPI_Barrier(MPI_COMM_WORLD);
-
-        if (((rank == chosen_rank) || rank == 0) && (chosen_rank != 0)) {
-
-            //first we exchange the size o
-            if (rank == chosen_rank) {
-                header = malloc((headerSize + 1) * sizeof(char));
-                header[headerSize] = '\0';
-                MPI_Recv(header, headerSize + 1, MPI_CHAR, 0, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-            }
-
-            if (rank == 0) {
-                MPI_Send(header, headerSize + 1, MPI_CHAR, chosen_rank,  0, MPI_COMM_WORLD);
-            }
-
-        } else {
-            //we do nothing here
-        }
-
         MPI_Barrier(MPI_COMM_WORLD);
 
         if (rank == chosen_rank) {

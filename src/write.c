@@ -2695,13 +2695,8 @@ void writeSam_unmapped(
     size_t *offset_in_data = malloc(local_readNum * sizeof(size_t));
     assert(offset_in_data != 0);
 
-    uint8_t *char_buff_compressed = malloc(1024 * sizeof(uint8_t));
-    assert(char_buff_compressed != 0);
-    char_buff_compressed[0] = 0;
-
-    uint8_t *compressed_header = malloc(1024 * sizeof(uint8_t));
-    assert(compressed_header != 0);
-    compressed_header[0] = 0;
+    uint8_t *char_buff_compressed = NULL;
+    uint8_t *compressed_header = NULL;
 
     //first we parse the chr structure
     //and get information of the offset in the sourcefile
@@ -2788,142 +2783,14 @@ void writeSam_unmapped(
         goto partition_written;
     }
 
-    //char *char_buff_uncompressed_with_duplicates = NULL;
-    //char_buff_uncompressed_with_duplicates = markDuplicate (char_buff_uncompressed, local_readNum, header, split_comm);
-
-    BGZF *fp;
-    fp = calloc(1, sizeof(BGZF));
-    int compress_level = compression_level;
-    int block_length = MAX_BLOCK_SIZE;
-    int bytes_written;
-    int length = strlen(char_buff_uncompressed);
-
-    fp->open_mode = 'w';
-    fp->uncompressed_block_size = MAX_BLOCK_SIZE;
-    fp->uncompressed_block = malloc(MAX_BLOCK_SIZE);
-    fp->compressed_block_size = MAX_BLOCK_SIZE;
-    fp->compressed_block = malloc(MAX_BLOCK_SIZE);
-    fp->cache_size = 0;
-    fp->cache = kh_init(cache);
-    fp->block_address = 0;
-    fp->block_offset = 0;
-    fp->block_length = 0;
-    fp->compress_level = compress_level < 0 ? Z_DEFAULT_COMPRESSION : compress_level; // Z_DEFAULT_COMPRESSION==-1
-
-    if (fp->compress_level > 9) {
-        fp->compress_level = Z_DEFAULT_COMPRESSION;
-    }
-
-    const bgzf_byte_t *input = (void *)char_buff_uncompressed;
     size_t compressed_size = 0;
-
-    if (fp->uncompressed_block == NULL) {
-        fp->uncompressed_block = malloc(fp->uncompressed_block_size);
-    }
-
-    input = (void *)char_buff_uncompressed;
-    block_length = fp->uncompressed_block_size;
-    bytes_written = 0;
-    char_buff_compressed =  realloc(char_buff_compressed, (strlen(char_buff_uncompressed) + 1) * sizeof(uint8_t));
-    assert(char_buff_compressed != 0);
-    char_buff_compressed[strlen(char_buff_uncompressed)] = 0;
-
-    time_count = MPI_Wtime();
-
-    while (bytes_written < length) {
-        int copy_length = bgzf_min(block_length - fp->block_offset, length - bytes_written);
-        bgzf_byte_t *buffer = fp->uncompressed_block;
-        memcpy(buffer + fp->block_offset, input, copy_length);
-        fp->block_offset += copy_length;
-        input += copy_length;
-        bytes_written += copy_length;
-
-        //if (fp->block_offset == block_length) {
-        //we copy in a temp buffer
-        while (fp->block_offset > 0) {
-            int block_length;
-            block_length = deflate_block(fp, fp->block_offset);
-            //is it necessary?
-            //if (block_length < 0) break;
-            // count = fwrite(fp->compressed_block, 1, block_length, fp->file);
-            // we replace the fwrite with a memcopy
-            memcpy(char_buff_compressed + compressed_size, fp->compressed_block, block_length);
-            compressed_size += block_length;
-            fp->block_address += block_length;
-        }
-
-        //}
-    } //end data compression
-
-    //we compress the neader
-    BGZF *fp_header;
-    fp_header = calloc(1, sizeof(BGZF));
-    //uint8_t *compressed_header = NULL;
     size_t compressed_size_header = 0;
-
+    compress_marked_blocks(char_buff_uncompressed, strlen(char_buff_uncompressed),
+                           compression_level, &char_buff_compressed, &compressed_size);
     if (split_rank == 0) {
-
-        int compress_level = compression_level;
-        int block_length = MAX_BLOCK_SIZE;
-        int bytes_written;
-        int length = strlen(header);
-
-        fp_header->open_mode = 'w';
-        fp_header->uncompressed_block_size = MAX_BLOCK_SIZE;
-        fp_header->uncompressed_block = malloc(MAX_BLOCK_SIZE);
-        fp_header->compressed_block_size = MAX_BLOCK_SIZE;
-        fp_header->compressed_block = malloc(MAX_BLOCK_SIZE);
-        fp_header->cache_size = 0;
-        fp_header->cache = kh_init(cache);
-        fp_header->block_address = 0;
-        fp_header->block_offset = 0;
-        fp_header->block_length = 0;
-        fp_header->compress_level = compress_level < 0 ? Z_DEFAULT_COMPRESSION : compress_level; // Z_DEFAULT_COMPRESSION==-1
-
-        if (fp_header->compress_level > 9) {
-            fp_header->compress_level = Z_DEFAULT_COMPRESSION;
-        }
-
-        const bgzf_byte_t *input = (void *)header;
-
-        if (fp_header->uncompressed_block == NULL) {
-            fp_header->uncompressed_block = malloc(fp_header->uncompressed_block_size);
-        }
-
-        input = (void *)header;
-        block_length = fp_header->uncompressed_block_size;
-        bytes_written = 0;
-        compressed_header =  realloc(compressed_header, (strlen(char_buff_uncompressed) + 1) * sizeof(uint8_t));
-        compressed_header[strlen(char_buff_uncompressed)] = 0;
-
-        while (bytes_written < length) {
-
-            int copy_length = bgzf_min(block_length - fp_header->block_offset, length - bytes_written);
-            bgzf_byte_t *buffer = fp_header->uncompressed_block;
-            memcpy(buffer + fp_header->block_offset, input, copy_length);
-            fp_header->block_offset += copy_length;
-            input += copy_length;
-            bytes_written += copy_length;
-
-            //if (fp->block_offset == block_length) {
-            //we copy in a temp buffer
-            while (fp_header->block_offset > 0) {
-                int block_length;
-                block_length = deflate_block(fp_header, fp_header->block_offset);
-                //is it necessary?
-                //if (block_length < 0) break;
-                // count = fwrite(fp->compressed_block, 1, block_length, fp->file);
-                // we replace the fwrite with a memcopy
-                memcpy(compressed_header + compressed_size_header, fp_header->compressed_block, block_length);
-                compressed_size_header += block_length;
-                fp_header->block_address += block_length;
-            }
-
-            //}
-        }
-    } //end header compression
-
-    kh_destroy(cache, fp->cache);
+        compress_marked_blocks(header, strlen(header), compression_level,
+                               &compressed_header, &compressed_size_header);
+    }
     MPI_Barrier(split_comm);
     size_t write_offset = 0;
 
@@ -2968,13 +2835,10 @@ void writeSam_unmapped(
     time_count = MPI_Wtime();
      //fprintf(stderr, "Rank %d :::::[WRITE] call header file_write\n", split_rank);
 
-    if (split_rank == 0 ) {
-		fprintf(stderr, "Rank %d :::::[WRITE] call header file_write\n", split_rank);	
-    	    MPI_File_write(out, compressed_header, compressed_size_header, MPI_BYTE, MPI_STATUS_IGNORE);
-        //we update write _header
+    if (split_rank == 0) {
+        ierr = mpi_file_write_bytes_large(out, compressed_header, compressed_size_header);
+        if (ierr != MPI_SUCCESS) MPI_Abort(split_comm, ierr);
     }
-
-     //fprintf(stderr, "Rank %d :::::[WRITE] after header file_write\n", split_rank);
 
     MPI_Barrier(split_comm);
     //task WRITING OPERATIONS FOR UNMAPPED READS
@@ -3008,19 +2872,6 @@ void writeSam_unmapped(
     //}
     md_log_rank_debug(master_job, "[WRITE] Time for chromosome %s writing %f seconds\n", chrName, MPI_Wtime() - time_count);
 
-    free(fp->uncompressed_block);
-    free(fp->compressed_block);
-    free_cache(fp);
-    free(fp);
-
-    if (split_rank == 0) {
-        free(fp_header->uncompressed_block);
-        free(fp_header->compressed_block);
-        /* free_cache() only destroys caches opened for reading. */
-        kh_destroy(cache, fp_header->cache);
-    }
-
-    free(fp_header);
     MPI_File_close(&out);
     free(y);
     free(y2);

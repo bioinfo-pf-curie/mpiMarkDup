@@ -34,6 +34,11 @@ def main():
             r[5] = "5M20000N5M"
             r.extend(["ZB:B:s,-32768,0,32767", "ZA:A:x", "ZF:f:0.25",
                       "ZH:H:00FF", "ZI:i:4294967295", "ZZ:Z:" + "A" * 2800])
+        # Only the last input partition has unmapped reads. Its SAM header
+        # compresses to more bytes than this pair's entire payload.
+        unmapped = [["u", flag, "*", "0", "0", "*", "*", "0", "0", "A", "I"]
+                    for flag in ("77", "141")]
+        reads.extend(unmapped)
         source = work / "input.sam"
         source.write_text("\n".join(header + ["\t".join(r) for r in reads]) + "\n")
         for ranks in (1, 2, 4, 8):
@@ -47,6 +52,8 @@ def main():
                 subprocess.run(args, env=writer_env, check=True, capture_output=True, timeout=120)
                 outputs.append(out)
             sam, bam = outputs
+            assert run(samtools, "view", sam / "unmapped.gz").splitlines() == [
+                "\t".join(r).encode() for r in unmapped]
             assert {p.stem for p in sam.glob("*.gz")} == {p.stem for p in bam.glob("*.bam")}
             for src in sam.glob("*.gz"):
                 dest = bam / (src.stem + ".bam")
@@ -57,7 +64,7 @@ def main():
                 expected = run(samtools, "view", src)
                 assert run(samtools, "view", dest) == expected
                 idx = Path(str(dest) + ".csi")
-                if dest.stem == "discordant":
+                if dest.stem in ("discordant", "unmapped"):
                     assert not idx.exists()
                     continue
                 # Generate an independent index and compare regional queries.
