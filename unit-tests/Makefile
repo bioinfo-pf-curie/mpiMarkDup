@@ -2,7 +2,7 @@ CC = mpicc
 SRC = ../src
 CPPFLAGS += -I$(SRC) -D_GNU_SOURCE
 CFLAGS ?= -g -O2 -Wall -Wextra -std=gnu99
-LDLIBS += -lcmocka -lcrypto -lm
+LDLIBS += -lcmocka -lm
 
 BIN = TestUtils TestPerfectHash TestLlist TestSkipList TestCurrentClusters
 COMMON = $(SRC)/log.c $(SRC)/mpiMarkDuplicatesUtils.c

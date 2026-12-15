@@ -6,7 +6,7 @@ Stage: build
     mkdir -p ${SINGULARITY_ROOTFS}/opt
 
 %post
-    yum install -y which git coreutils-single automake mpich mpich-devel redhat-rpm-config make zlib-devel openssl-devel
+    yum install -y which git coreutils-single automake mpich mpich-devel redhat-rpm-config make zlib-devel
     git clone https://github.com/bioinfo-pf-curie/mpiMarkDup.git
     cd mpiMarkDup
     aclocal
@@ -24,7 +24,7 @@ Stage: final
     /opt/mpiMarkDup /opt/mpiMarkDup
 
 %post
-    yum install -y mpich openssl-devel
+    yum install -y mpich
     yum clean all
 
 %environment

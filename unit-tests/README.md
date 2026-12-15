@@ -1,6 +1,6 @@
 # Unit tests
 
-The runnable tests require an MPI C compiler, CMocka, OpenSSL, and make.
+The runnable tests require an MPI C compiler, CMocka, and make.
 For example:
 
 ```sh
