@@ -187,19 +187,14 @@ size_t string2MD5(const char *str) {
  */
 
 size_t read2Fingerprint(readInfo *read) {
-    // QNAME have at most 255 char
-    char *buffer = calloc(300, sizeof(unsigned char));
-    const char *buffer2 = NULL;
-    assert(strcpy(buffer, read->Qname));
-    buffer[strlen(read->Qname)] = 0; 
-    assert ( (read->pair_num ==1) || (read->pair_num == 2));
-    char numInPair = digit2char(read->pair_num);
-    // string to hash is <QNAME><numberInPair>
-    assert(numInPair);
-    buffer[strlen(read->Qname)] = numInPair;
-    buffer[strlen(read->Qname) + 1] = 0;
-    buffer2 = buffer;
-    size_t fingerprint = string2MD5(buffer2);
+    assert(read->pair_num == 1 || read->pair_num == 2);
+    size_t length = strlen(read->Qname);
+    char *buffer = malloc(length + 2);
+    if (!buffer) abort();
+    memcpy(buffer, read->Qname, length);
+    buffer[length] = digit2char(read->pair_num);
+    buffer[length + 1] = '\0';
+    size_t fingerprint = string2MD5(buffer);
     assert(fingerprint);
     free(buffer);
     return fingerprint;
